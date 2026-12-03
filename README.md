@@ -80,7 +80,7 @@ Carkit 是一款车型配置对比工具。想知道同一款车的高配多了�
 - **Apple 芯片 Mac：** 点击「下载新版」。下载完成后点击「打开安装包」，退出旧版，把新版拖入「应用程序」替换。
 - **程序内更新无法连接：** 点击「打开飞书更新页」手动下载对应系统的安装包。更新文档和附件已开放链接阅读与下载。
 
-[查看最新发布与更新日志](https://github.com/a18012239736-rgb/carkit/releases/latest) · [v0.3.9](docs/release-v0.3.9.md) · [v0.3.8](docs/release-v0.3.8.md) · [v0.3.7](docs/release-v0.3.7.md) · [v0.3.6](docs/release-v0.3.6.md) · [v0.3.5](docs/release-v0.3.5.md) · [v0.3.4](docs/release-v0.3.4.md) · [v0.3.3](docs/release-v0.3.3.md) · [v0.3.2](docs/release-v0.3.2.md) · [v0.3.1](docs/release-v0.3.1.md)
+[查看最新发布与更新日志](https://github.com/a18012239736-rgb/carkit/releases/latest) · [v0.3.10](docs/release-v0.3.10.md) · [v0.3.9](docs/release-v0.3.9.md) · [v0.3.8](docs/release-v0.3.8.md) · [v0.3.7](docs/release-v0.3.7.md) · [v0.3.6](docs/release-v0.3.6.md) · [v0.3.5](docs/release-v0.3.5.md) · [v0.3.4](docs/release-v0.3.4.md) · [v0.3.3](docs/release-v0.3.3.md) · [v0.3.2](docs/release-v0.3.2.md) · [v0.3.1](docs/release-v0.3.1.md)
 
 ## 工作目录与恢复
 

@@ -3,6 +3,83 @@
   'use strict';
   const {createApp, ref, computed, watch} = Vue;
   const mounted = new Map();
+  const controls = new Map();
+  const afterRender = fn => (typeof Vue.nextTick === 'function' ? Vue.nextTick(fn) : Promise.resolve().then(fn));
+  const SEARCH_ALIASES = {
+    1: 'cltc wltc nedc 里程 km',
+    2: '电池类型 宁德 弗迪 电芯',
+    3: '800v 400v 快充平台',
+    4: '轮毂 轮圈 铝合金 钢轮毂 r17 r18 r19 r20',
+    5: '安全气囊 侧气囊 气帘 头部气囊 膝部气囊 中央气囊',
+    6: '空气悬架 空悬 魔毯 cdc 软硬 高低',
+    7: '360 540 全景影像 透明底盘 倒车影像',
+    8: 'lidar 线数 禾赛 速腾',
+    9: '智驾 noa 高速noa 城市noa l2 巡航 acc',
+    11: '电吸门 吸合门',
+    12: '前备厢 frunk 电动前备箱',
+    13: '电尾 电动尾门 尾门 感应后备箱 感应尾门 后备厢 位置记忆',
+    14: '行李架',
+    15: '主动进气格栅 格栅',
+    16: 'v2l 外放电 放电功率',
+    17: 'led大灯 大灯 近光 远光 矩阵',
+    18: '全景天窗 光感天幕 天幕 可开启',
+    19: '雨刮 后雨刮',
+    20: '后视镜 折叠 加热 电调',
+    21: '中控屏幕 大屏 向日葵',
+    22: '副驾屏 娱乐屏',
+    23: '4g 5g 网络 ota',
+    24: 'ktv 卡拉ok',
+    25: '真皮方向盘 皮质 仿皮 翻毛皮',
+    26: '方向盘电调 手动调',
+    29: '全液晶仪表 液晶仪表 行车电脑',
+    30: '抬头显示 ar-hud arhud',
+    31: '流媒体 防眩目',
+    32: 'type-c typec 接口 usb接口',
+    33: '手机无线充 50w 快充',
+    34: '织物 仿皮 真皮 翻毛皮 nappa',
+    35: '主驾 副驾 电调 手调 零重力 调节方向',
+    36: '座椅通风 座椅加热 座椅按摩 头枕音响 二排 后排',
+    37: '喇叭 音响 扬声器',
+    38: '车外喇叭 外放',
+    39: '环境灯 单色 多色',
+    40: '热泵 空调',
+    41: '后座出风口 出风口',
+    43: '冷暖箱 冷暖冰箱 车内冰箱',
+    44: '雨量感应 感应雨刷 雨刷',
+    45: '电动座椅记忆',
+    46: '腿部支撑 女王副驾',
+    47: '腰撑 腰部支撑',
+    48: '座舱芯片 智能芯片 8295 8155',
+  };
+  const normSearch = s => String(s ?? '').toLowerCase().trim();
+  const compactSearch = s => normSearch(s).replace(/[\s/·()（）\-_.,，、:：#+]+/g, '');
+  function isSubseq(needle, hay) {
+    if (needle.length < 2 || /^\d+$/.test(needle) || !hay) return false;
+    let i = 0;
+    for (const ch of needle) {
+      i = hay.indexOf(ch, i);
+      if (i === -1) return false;
+      i++;
+    }
+    return true;
+  }
+  function fuzzyMatch(query, primaryFields = [], extraText = '') {
+    const tokens = normSearch(query).split(/\s+/).filter(Boolean);
+    if (!tokens.length) return true;
+    const normPrimaries = primaryFields.map(normSearch).filter(Boolean);
+    const nonNumText = primaryFields.filter(f => !/^#?\d+$/.test(normSearch(f))).concat(extraText).map(normSearch).join(' ');
+    const hay = normPrimaries.concat(normSearch(extraText)).join(' ');
+    const compactPrimaries = primaryFields.map(compactSearch).filter(Boolean);
+    return tokens.every(token => {
+      if (/^#?\d+$/.test(token)) {
+        if (normPrimaries.includes(token)) return true;
+        return !token.startsWith('#') && nonNumText.includes(token);
+      }
+      if (hay.includes(token)) return true;
+      const ct = compactSearch(token);
+      return !!ct && compactPrimaries.some(p => p.includes(ct) || isSubseq(ct, p));
+    });
+  }
   const absent = value => /^(✕|×|无|无配置|-|不适用)$/.test(value);
   const defaultSeatAdjust = '主驾6向手调+副驾4向手调';
   const configurationOrderKey = no => ({45:36.5,46:35.1,47:35.2,48:22.5})[no] ?? Number(no);
@@ -184,6 +261,10 @@
       components: {ConfigCell:Cell},
       setup() {
         const revision = ref(0);
+        const search = ref('');
+        const locatedKey = ref('');
+        const hasQuery = computed(() => search.value.trim().length > 0);
+        let locateTimer = null;
         const dirtyCells = ref(new Set());
         const dirtyKey = (no, i, sub = '') => `${no}:${i}:${sub}`;
         const cells = kind === 'snapshot' ? model.cells : model.items;
@@ -276,24 +357,123 @@
           if(t.price_source==='TP价格') return `TP价格：${reference}，仅作参考；指导价请另填。`;
           return `原页价格：${reference}，口径未确定；请确认后填写指导价。`;
         }
-        return {rows,groups,trims:model.trims,kind,get,change,choices,parseSeatAdjust,price,review,rename,metadata,priceSource,optionText,options,isDirty,isMetaDirty};
+        function rowExtraText(row) {
+          const vals = model.trims.map((_, i) => {
+            if (row.subs) return row.subs.map(s => String(get(row.cell, i, s) ?? '')).join(' ');
+            return String(get(row.cell, i, row.sub) ?? '');
+          });
+          if (review && row.cell.basis) vals.push(row.cell.basis);
+          return vals.join(' ');
+        }
+        function rowMatches(row, groupName = '') {
+          if (!hasQuery.value) return true;
+          const primaryFields = [
+            row.name,
+            groupName,
+            '#' + row.serial,
+            '#' + row.cell.no,
+            String(row.serial),
+            String(row.cell.no),
+            SEARCH_ALIASES[row.cell.no] || '',
+            ...(row.subs || []),
+            row.sub || '',
+          ];
+          return fuzzyMatch(search.value, primaryFields, rowExtraText(row));
+        }
+        function groupMatchCount(group) {
+          return group.rows.filter(row => rowMatches(row, group.name)).length;
+        }
+        function groupVisible(group) {
+          return !hasQuery.value || groupMatchCount(group) > 0;
+        }
+        function metaVisible(kindKey) {
+          if (kindKey === 'name') {
+            return review && (!hasQuery.value || fuzzyMatch(search.value, ['版型名称', '基本信息'], model.trims.map(t => t.name).join(' ')));
+          }
+          if (kindKey === 'price') {
+            return kind === 'snapshot' && (!hasQuery.value || fuzzyMatch(search.value, ['指导价', '指导价（万元）', '价格', '万元'], model.trims.map(t => t.price_guide ?? '').join(' ')));
+          }
+          if (kindKey === 'range') {
+            return review && (!hasQuery.value || fuzzyMatch(search.value, ['续航备注', '续航', '备注'], model.trims.map(t => t.range || '').join(' ')));
+          }
+          if (kindKey === 'options') {
+            return kind === 'snapshot' && (!hasQuery.value || fuzzyMatch(search.value, ['选装配置', '选配', '选装包'], model.trims.map(t => (model.options?.[t.name] || []).join(' ')).join(' ')));
+          }
+          return false;
+        }
+        const matchedRows = computed(() => groups.value.flatMap(g => g.rows.filter(r => rowMatches(r, g.name))));
+        const totalMatched = computed(() => {
+          if (!hasQuery.value) return rows.value.length;
+          const metaHits = ['name', 'price', 'range', 'options'].filter(k => metaVisible(k)).length;
+          return matchedRows.value.length + metaHits;
+        });
+        function clearSearch() { search.value = ''; }
+        function locateRow(key) {
+          const k = String(key);
+          if (locateTimer && typeof clearTimeout === 'function') clearTimeout(locateTimer);
+          locatedKey.value = k;
+          search.value = '';
+          afterRender(() => {
+            if (typeof root.querySelectorAll !== 'function') return;
+            const target = [...root.querySelectorAll('tbody tr[data-row-key]')].find(el => el.dataset?.rowKey === k);
+            if (!target) return;
+            if (typeof root.scrollTo === 'function' && typeof target.offsetTop === 'number') {
+              root.scrollTo({top: Math.max(0, target.offsetTop - 96), behavior: 'smooth'});
+            } else {
+              target.scrollIntoView?.({block: 'center'});
+            }
+          });
+          if (typeof setTimeout === 'function') {
+            locateTimer = setTimeout(() => {
+              if (locatedKey.value === k) locatedKey.value = '';
+              locateTimer = null;
+            }, 2600);
+          }
+        }
+        function locateFirst() {
+          const first = matchedRows.value[0];
+          if (first) locateRow(first.key);
+        }
+        controls.set(root, {
+          revealAllSync() {
+            search.value = '';
+            locatedKey.value = '';
+            if (typeof root.querySelectorAll === 'function') {
+              for (const tr of root.querySelectorAll('tbody tr')) {
+                if (tr.style) tr.style.display = '';
+              }
+            }
+          },
+          cleanup() {
+            if (locateTimer && typeof clearTimeout === 'function') { clearTimeout(locateTimer); locateTimer = null; }
+          }
+        });
+        return {rows,groups,trims:model.trims,kind,get,change,choices,parseSeatAdjust,price,review,rename,metadata,priceSource,optionText,options,isDirty,isMetaDirty,search,locatedKey,hasQuery,rowMatches,groupMatchCount,groupVisible,metaVisible,matchedRows,totalMatched,clearSearch,locateRow,locateFirst};
       },
-      template: `<table class="grid ce-table"><thead><tr><th>#</th><th>配置项</th><th v-for="(t,i) in trims" :key="i">{{t.name}}</th><th v-if="review">依据</th></tr></thead><tbody>
-        <tr v-if="review"><td class="no">—</td><td>版型名称</td><td v-for="(t,i) in trims" :key="i"><input type="text" aria-label="版型名称" :value="t.name" @change="rename(i,$event)"></td><td></td></tr>
-        <tr v-if="kind==='snapshot'"><td class="no">—</td><td>指导价（万元）</td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isMetaDirty('price',i)}"><input type="number" min="0.01" step="0.01" aria-label="指导价（万元）" :value="t.price_guide" @change="price(i,$event)"><small v-if="review && t.price_source">{{priceSource(t)}}</small></td><td v-if="review"></td></tr>
-        <template v-if="review"><tr v-for="field in [{key:'range',name:'续航备注'}]" :key="field.key"><td class="no">—</td><td>{{field.name}}</td><td v-for="(t,i) in trims" :key="i"><input type="text" :aria-label="field.name" :value="t[field.key] || ''" @change="metadata(t,field.key,$event.target.value)"></td><td></td></tr></template>
+      template: `<div class="ce-search-bar" role="search">
+        <span class="ce-search-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+        <input type="search" class="ce-search-input" data-editor-search="1" v-model="search" placeholder="搜索配置项或缩写（如：360、电尾、智驾、座椅 加热、#13）" aria-label="搜索配置项" @keydown.enter.prevent="locateFirst" @keydown.escape="clearSearch">
+        <span v-if="hasQuery" class="ce-search-count">匹配 {{totalMatched}} 项</span>
+        <button v-if="hasQuery && matchedRows.length" type="button" class="ce-search-locate-first" @click="locateFirst" title="展开完整表格并定位到首条匹配">定位首项</button>
+        <button v-if="hasQuery" type="button" class="ce-search-clear" @click="clearSearch" aria-label="清空配置搜索">清空</button>
+      </div><table class="grid ce-table"><thead><tr><th>#</th><th>配置项</th><th v-for="(t,i) in trims" :key="i">{{t.name}}</th><th v-if="review">依据</th></tr></thead><tbody>
+        <tr v-if="review" v-show="metaVisible('name')"><td class="no">—</td><td>版型名称</td><td v-for="(t,i) in trims" :key="i"><input type="text" aria-label="版型名称" :value="t.name" @change="rename(i,$event)"></td><td></td></tr>
+        <tr v-if="kind==='snapshot'" v-show="metaVisible('price')"><td class="no">—</td><td>指导价（万元）</td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isMetaDirty('price',i)}"><input type="number" min="0.01" step="0.01" aria-label="指导价（万元）" :value="t.price_guide" @change="price(i,$event)"><small v-if="review && t.price_source">{{priceSource(t)}}</small></td><td v-if="review"></td></tr>
+        <template v-if="review"><tr v-for="field in [{key:'range',name:'续航备注'}]" :key="field.key" v-show="metaVisible('range')"><td class="no">—</td><td>{{field.name}}</td><td v-for="(t,i) in trims" :key="i"><input type="text" :aria-label="field.name" :value="t[field.key] || ''" @change="metadata(t,field.key,$event.target.value)"></td><td></td></tr></template>
         <template v-for="group in groups" :key="group.name">
-        <tr class="ce-group-row"><th :colspan="trims.length+2+(review?1:0)"><span class="ce-group-title">{{group.name}}<span class="ce-group-count">{{group.rows.length}} 项</span></span></th></tr>
-        <tr v-for="row in group.rows" :key="row.key"><td class="no">{{row.serial}}</td><td>{{row.name}}</td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isDirty(row,i)}">
+        <tr class="ce-group-row" v-show="groupVisible(group)"><th :colspan="trims.length+2+(review?1:0)"><span class="ce-group-title">{{group.name}}<span class="ce-group-count">{{hasQuery ? groupMatchCount(group) + ' / ' + group.rows.length : group.rows.length}} 项</span></span></th></tr>
+        <tr v-for="row in group.rows" :key="row.key" :data-row-key="row.key" v-show="rowMatches(row, group.name)" :class="{'ce-row-located':locatedKey===row.key}"><td class="no">{{row.serial}}</td><td><div class="ce-name-cell"><span>{{row.name}}</span><button v-if="hasQuery" type="button" class="ce-locate-btn" @click="locateRow(row.key)" :aria-label="'定位到 '+row.name" title="展开完整表格并定位到此行">定位</button></div></td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isDirty(row,i)}">
           <div v-if="row.subs" class="ce-seat-functions" :class="{'ce-rear-functions':row.rear}"><label v-for="sub in row.subs" :key="sub">{{row.rear ? sub.slice(2) : sub.slice(0,2)}}<config-cell :no="row.cell.no" :sub="sub" :value="get(row.cell,i,sub)" @change="change(row.cell,i,sub,$event)"/></label></div>
           <config-cell v-else :no="row.cell.no" :sub="row.sub" :kind="kind" :choices="choices(row.cell.no,kind)" :parse-seat-adjust="parseSeatAdjust" :value="get(row.cell,i,row.sub)" @change="change(row.cell,i,row.sub,$event)"/>
         </td><td v-if="review"><input type="text" aria-label="配置依据" :value="row.cell.basis || ''" @change="metadata(row.cell,'basis',$event.target.value)"></td></tr></template>
-        <tr v-if="kind==='snapshot'"><td class="no">—</td><td>选装配置<small>每行一项，仅本版型展示，不参与赋值</small></td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isMetaDirty('options',i)}"><textarea :aria-label="t.name+'选装配置'" :value="optionText(i)" @change="options(i,$event.target.value)"></textarea></td><td v-if="review"></td></tr></tbody></table>`
+        <template v-if="metaVisible('options')"><tr v-if="kind==='snapshot'"><td class="no">—</td><td>选装配置<small>每行一项，仅本版型展示，不参与赋值</small></td><td v-for="(t,i) in trims" :key="i" :class="{'ce-dirty':isMetaDirty('options',i)}"><textarea :aria-label="t.name+'选装配置'" :value="optionText(i)" @change="options(i,$event.target.value)"></textarea></td><td v-if="review"></td></tr></template>
+        <tr v-if="hasQuery && !totalMatched" class="ce-empty-row"><td :colspan="trims.length+2+(review?1:0)">未找到与「{{search.trim()}}」匹配的配置项 <button type="button" class="ce-search-clear" @click="clearSearch">清空搜索</button></td></tr></tbody></table>`
     });
     root.classList.add('vue-config-editor');
     app.mount(root); mounted.set(root,app);
   }
   function unmount(root) {
+    controls.get(root)?.cleanup?.(); controls.delete(root);
     mounted.get(root)?.unmount(); mounted.delete(root);
     root.classList.remove('vue-config-editor');
   }
@@ -302,7 +482,21 @@
         && typeof document.activeElement.blur === 'function') {
       document.activeElement.blur();
     }
-    return [...root.querySelectorAll('input')].every(input=>input.reportValidity());
+    const inputs = [...root.querySelectorAll('input')].filter(input => !input.dataset?.editorSearch);
+    for (const input of inputs) {
+      if (typeof input.checkValidity === 'function' && !input.checkValidity()) {
+        controls.get(root)?.revealAllSync?.();
+        input.scrollIntoView?.({block: 'center'});
+        input.reportValidity?.();
+        return false;
+      }
+      if (typeof input.reportValidity === 'function' && !input.reportValidity()) {
+        controls.get(root)?.revealAllSync?.();
+        input.scrollIntoView?.({block: 'center'});
+        return false;
+      }
+    }
+    return true;
   }
-  window.ConfigEditor = {mount,unmount,validate,isMounted:root=>mounted.has(root),groupRows};
+  window.ConfigEditor = {mount,unmount,validate,isMounted:root=>mounted.has(root),groupRows,fuzzyMatch,SEARCH_ALIASES};
 })();

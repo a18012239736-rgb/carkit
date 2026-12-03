@@ -1772,7 +1772,7 @@ function mountFloatingScroll() {
   function refresh() {
     pending=false;
     const containers=[...main.querySelectorAll('.table-wrap, .ladder-scroll')];
-    const observe=[main,...containers,...containers.map(t=>t.firstElementChild).filter(Boolean)];
+    const observe=[main,...containers,...containers.map(t=>t.querySelector('table')||t.firstElementChild).filter(Boolean)];
     if(resize&&(observe.length!==watched.length||observe.some((t,i)=>t!==watched[i]))) {
       resize.disconnect(); observe.forEach(t=>resize.observe(t)); watched=observe;
     }
