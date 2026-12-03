@@ -188,3 +188,31 @@ def test_parser_uses_json_only_and_rejects_ambiguous_metadata():
     file = {'token': 'abc', 'block': 'def'}
     with pytest.raises(module.IntegrityError, match='重名'):
         module._attachment({'carkit-update.json': [file, file]}, 'carkit-update.json')
+
+
+def test_sign_feishu_update_allows_omitting_windows_installer(tmp_path, monkeypatch):
+    import base64
+    import sys
+    from scripts import sign_feishu_update
+
+    key = Ed25519PrivateKey.generate()
+    exe = tmp_path / 'carkit-0.3.10.exe'
+    dmg = tmp_path / 'carkit-0.3.10-macos-arm64.dmg'
+    notes = tmp_path / 'notes.md'
+    exe.write_bytes(b'MZportable-exe')
+    dmg.write_bytes(b'DMG-image')
+    notes.write_text('portable release', encoding='utf-8')
+
+    monkeypatch.setenv('CARKIT_UPDATE_SIGNING_KEY', base64.b64encode(key.private_bytes_raw()).decode('ascii'))
+    monkeypatch.setattr(sign_feishu_update, 'PUBLIC_KEY', key.public_key().public_bytes_raw())
+    monkeypatch.setattr(sys, 'argv', [
+        'sign_feishu_update.py', '--version', '0.3.10', '--assets', str(tmp_path), '--notes', str(notes)
+    ])
+    sign_feishu_update.main()
+
+    raw = (tmp_path / 'carkit-update.json').read_bytes()
+    sig = (tmp_path / 'carkit-update.json.sig').read_bytes()
+    key.public_key().verify(sig, raw)
+    manifest = json.loads(raw)
+    assert manifest['version'] == '0.3.10'
+    assert set(manifest['packages']) == {'windows-x64', 'macos-arm64'}

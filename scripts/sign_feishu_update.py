@@ -32,10 +32,12 @@ def main():
         parser.error('Signing key does not match the trusted application key.')
     version = args.version
     names = {
-        'windows-installer': f'carkit-{version}-setup.exe',
         'windows-x64': f'carkit-{version}.exe',
         'macos-arm64': f'carkit-{version}-macos-arm64.dmg',
     }
+    setup_name = f'carkit-{version}-setup.exe'
+    if (args.assets / setup_name).is_file():
+        names = {'windows-installer': setup_name, **names}
     packages = {}
     for target, name in names.items():
         with (args.assets / name).open('rb') as source:

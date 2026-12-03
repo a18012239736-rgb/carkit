@@ -47,9 +47,10 @@ jobs:
           mkdir -p "$stage"
           cp -R "$app" "$stage/"
           ln -s /Applications "$stage/Applications"
-          # Hosted runners can briefly hold the image open while it is being created.
+          # Hosted runners can briefly hold the image open or under-estimate APFS volume size.
+          size_mb=$(( $(du -sm "$stage" | awk '{print $1}') + 120 ))
           for attempt in 1 2 3; do
-            if hdiutil create -nospotlight -volname "carkit $APP_VERSION" -srcfolder "$stage" \
+            if hdiutil create -size "${size_mb}m" -nospotlight -volname "carkit $APP_VERSION" -srcfolder "$stage" \
               -format UDZO -ov "dist/$ASSET_NAME"; then
               break
             fi
