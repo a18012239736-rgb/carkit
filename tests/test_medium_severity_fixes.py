@@ -449,6 +449,7 @@ assert.strictEqual(ST.ladder.items[0].values[0],'800V','right synced');
 assert.strictEqual(node('#diff-ladder-table-wrap').model,undefined,'right editor unmounted');
 
 // #40 + #41: capture-filters hidden on search/load & btn-scrape-capture recoverable
+load('function setStageReading(', 'async function removeHistory(');
 load('$("#btn-scrape-open").addEventListener', 'function renderCaptureFilters(');
 node('#scrape-series').value='启源Q05';
 const filtersNode=node('#capture-filters');filtersNode.hidden=false;filtersNode.open=true;

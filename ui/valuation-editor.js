@@ -84,7 +84,7 @@
   let app = null;
   let activeRoot = null;
   let activeControls = null;
-  function mount(root, model, schema, names) {
+  function mount(root, model, schema, names, onEdit) {
     app?.unmount();
     activeControls?.cleanup?.();
     activeRoot = root;
@@ -109,8 +109,15 @@
         const label = no => names[no] || String(no);
         const specs = no => schema[String(no)] || [];
         const ruleLabel = rule => rule==='excluded' ? '不参与赋值' : rule==='display_only' ? '仅展示' : rule==='dynamic' ? '动态分档' : '固定金额';
-        const setFixed = (item, value) => { item.val = value === '' ? null : Number(value); };
-        const setParam = (item, key, value) => { item.params ||= {}; item.params[key] = value === '' ? null : Number(value); };
+        const setFixed = (item, value) => {
+          item.val = value === '' ? null : Number(value);
+          onEdit?.();
+        };
+        const setParam = (item, key, value) => {
+          item.params ||= {};
+          item.params[key] = value === '' ? null : Number(value);
+          onEdit?.();
+        };
         const rangeExplanation = item => {
           const threshold = item.params?.threshold_km, rate = item.params?.per_km;
           if (!Number.isFinite(threshold) || !Number.isFinite(rate)) return '请填写续航差计价阈值和单价。';
@@ -173,6 +180,7 @@
           if (first) locateItem(first.no);
         }
         activeControls = {
+          replaceModel(next) { valuation.value = next; },
           revealAllSync(container = activeRoot) {
             search.value = '';
             locatedNo.value = null;
@@ -225,5 +233,8 @@
     }
     return true;
   }
-  window.ValuationEditor={mount,unmount,validate};
+  function replaceModel(model) {
+    activeControls?.replaceModel(model);
+  }
+  window.ValuationEditor={mount,unmount,validate,replaceModel};
 })();

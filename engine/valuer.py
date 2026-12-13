@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from .storage import atomic_save_workbook
 
 # Built-in version of the user's "竞争力对比配置清单参考(1).xlsx".
 # A slash in the workbook means the item is deliberately zero-valued.
@@ -603,6 +604,9 @@ def make_template_xlsx(path, rules, existing=None):
                    json.dumps(ex.get("bands", ""), ensure_ascii=False) if ex.get("bands") else "",
                    ex.get("note", ""), ex.get("rule", ""),
                    json.dumps(ex.get("params", {}), ensure_ascii=False) if ex.get("params") else ""])
+    for cell in ws['F'][1:]:
+        if isinstance(cell.value, str):
+            cell.data_type = 's'  # 用户备注以等号开头时也要原样保留。
     ws2 = wb.create_sheet("说明")
     ws2.append(["计价方式说明："])
     ws2.append(["flat", "固定金额：有=金额，无=0（例：800V=2000）"])
@@ -610,7 +614,7 @@ def make_template_xlsx(path, rules, existing=None):
     ws2.append(["band", "分档查表取差值，分段列填 JSON: [{\"range\":[6,8],\"val\":250},...]"])
     ws2.append(["segmented_per_km", "每km分段累计（例：续航 401-500km 每km 120元），JSON 同上但键为 per_km"])
     ws2.append(["", "留空的项 = [待赋值]，对比结果中该组金额行显示占位，程序不脑补"])
-    wb.save(path)
+    atomic_save_workbook(path, wb)
     return path
 
 

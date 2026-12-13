@@ -283,8 +283,18 @@ async function api(method, ...args) {
 
 /* ---------- 导航 ---------- */
 const layout = $('#layout');
-if (localStorage.getItem('carkit.dockPosition') !== 'bottom') layout.classList.add('dock-left');
+// 部分 WebView 限制本地存储时，导航仍使用默认布局。
+function dockPreference(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch {
+    // 当前窗口仍可切换停靠位置。
+  }
+}
+layout.classList.toggle('dock-left', dockPreference('carkit.dockPosition') !== 'bottom');
 const dockPositionToggle = $('#dock-position-toggle');
+let dockPositionChanged = false;
 const syncDockPositionLabel = () => {
   const label = layout.classList.contains('dock-left') ? '切换为底部居中停靠' : '切换为左侧停靠';
   dockPositionToggle.setAttribute('aria-label', label);
@@ -292,20 +302,31 @@ const syncDockPositionLabel = () => {
   dockPositionToggle.querySelector('.dock-label').textContent = label;
 };
 syncDockPositionLabel();
-const sidebarCollapsed = localStorage.getItem('carkit.sidebarHidden') === '1';
+const sidebarCollapsed = dockPreference('carkit.sidebarHidden') === '1';
 if (sidebarCollapsed) layout.classList.add('sidebar-collapsed');
 function setSidebarHidden(hidden) {
   layout.classList.toggle('sidebar-collapsed', hidden);
-  localStorage.setItem('carkit.sidebarHidden', hidden ? '1' : '0');
+  dockPreference('carkit.sidebarHidden', hidden ? '1' : '0');
   $(hidden ? '#sidebar-show' : '#sidebar-hide').focus({preventScroll:true});
 }
 $('#sidebar-hide').addEventListener('click', () => setSidebarHidden(true));
 $('#sidebar-show').addEventListener('click', () => setSidebarHidden(false));
-$('#dock-position-toggle').addEventListener('click', () => {
+dockPositionToggle.addEventListener('click', async () => {
   const left = !layout.classList.contains('dock-left');
+  dockPositionChanged = true;
   layout.classList.toggle('dock-left', left);
-  localStorage.setItem('carkit.dockPosition', left ? 'left' : 'bottom');
+  const position = left ? 'left' : 'bottom';
+  dockPreference('carkit.dockPosition', position);
   syncDockPositionLabel();
+  if (!window.pywebview?.api?.save_dock_position) return;
+  dockPositionToggle.disabled = true;
+  try {
+    await api('save_dock_position', position);
+  } catch {
+    // api() 已提示写入失败，当前窗口仍沿用所选位置。
+  } finally {
+    dockPositionToggle.disabled = false;
+  }
 });
 $$(".nav-item").forEach((btn) =>
   btn.addEventListener("click", async () => {
@@ -320,38 +341,153 @@ $$(".nav-item").forEach((btn) =>
 
 /* ---------- ① 抓取 ---------- */
 async function refreshRawList() {
-  const records = await api("vehicle_history");
-  ST.history = records;
-  const list = $("#raw-list");
-  list.innerHTML = records.length ? records.map((r,i) => `<li class="history-row"><div><strong>${esc(r.label)}</strong><div class="dim">${r.count} 个版型 · 可直接继续生成文档或用于对比</div></div><button data-history="${i}">继续生成阶梯</button><button data-delete-history="${i}">删除</button></li>`).join('') : '<li class="empty">还没有车型。抓取一次后，会自动保存在这里。</li>';
-  list.querySelectorAll('[data-delete-history]').forEach(b=>b.onclick=async()=>{
-    const r=records[+b.dataset.deleteHistory];
-    if(!window.confirm(`删除历史记录「${r.label}」？\n原始数据移入回收站，已导出的文档保留。`))return;
-    await api('remove_vehicle_history',r.file);
-    ST.stage={trims:[],seriesId:'',model:''};
-    stageDisplayRevision++;
-    document.querySelector('#ladder-visual')?.remove();
-    StageDisplaySettings.refresh();
-    syncActionButtons();
-    $('#stage-trims').hidden=true;$('#stage-display-settings').hidden=true;$('#md-preview').hidden=true;
-    if($('#diff-vehicle').value===r.file){
-      $('#diff-vehicle').value='';
-      await selectCompetitor();
-      $('#diff-status').textContent='竞品历史已删除，请重新选择';
-    }
-    await refreshRawList();await refreshDiffSelects();
-    toast('历史记录已移入回收站','ok');
-  });
-  list.querySelectorAll('[data-history]').forEach(b => b.onclick = async () => handleStageResult(await api('open_history', records[+b.dataset.history].file)));
-  $('#ladder-raw-select').innerHTML = records.map(r=>`<option value="${esc(r.file)}">${esc(r.label)}</option>`).join('');
+  ST.historyRevision = (ST.historyRevision || 0) + 1;
+  const revision = ST.historyRevision;
+  const records = await api('vehicle_history');
+  if (revision !== ST.historyRevision) return;
+  ST.history = records.sort((a, b) => (b.scraped_at || '').localeCompare(a.scraped_at || ''));
+  $('#ladder-raw-select').innerHTML = records.map(r =>
+    `<option value="${esc(r.file)}">${esc(r.label)}</option>`).join('');
+  const recent = records.filter(r => r.count > 0).slice(0, 4);
+  $('#stage-empty').hidden = !!recent.length;
+  if (!recent.length) {
+    $('#stage-empty h2').textContent = records.length ? '当前记录均无法读取' : '还没有读取记录';
+    $('#stage-empty p').textContent = records.length
+      ? '可在历史车型中检查文件名，或重新搜索并读取车型。'
+      : '搜索车型后，原始配置会自动保存在本机，下次可以直接打开。';
+  }
+  $('#recent-history').hidden = !recent.length;
+  $('#history-all').hidden = recent.length === records.length;
+  renderHistoryRows($('#recent-list'), recent, false);
+  if ($('#raw-history').open) filterHistory();
 }
 
-$('#btn-open-history').onclick=()=>{
-  const history=$('#raw-history'); history.open=!history.open;
-  if(history.open) history.scrollIntoView({behavior:'smooth',block:'nearest'});
+function filterHistory() {
+  const records = ST.history || [];
+  const query = $('#history-filter').value.trim().toLowerCase();
+  const words = query.split(/\s+/);
+  const matches = query ? records.filter(record => {
+    const text = (record.label + ' ' + record.file).toLowerCase().replace(/\s/g, '');
+    return words.every(word => text.includes(word));
+  }) : records;
+  $('#history-count').textContent = query ? `匹配 ${matches.length} / ${records.length} 条` : `共 ${records.length} 条`;
+  const list = $('#raw-list');
+  list.scrollTop = 0;
+  renderHistoryRows(list, matches, true);
+  if (!matches.length) list.innerHTML = records.length
+    ? '<li class="empty">没有匹配的记录，试试其他车型名称或年款。</li>'
+    : '<li class="empty">读取车型后，原始配置会自动保存在这里。</li>';
+}
+
+function renderHistoryRows(list, records, canDelete) {
+  list.innerHTML = records.map((record, index) => {
+    const date = record.scraped_at?.slice(0, 16).replace('T', ' ') || '日期未记录';
+    const year = record.years?.length ? record.years.join(' / ') + ' 款' : '年款未记录';
+    const detail = record.model ? `${year} · ${record.count} 个版型` : '';
+    return `<li class="history-row">
+      <div><strong>${esc(record.model || record.label)}</strong><div class="dim">${esc(detail)}</div></div>
+      <span class="history-date">${esc(date)}</span>
+      <button data-history="${index}" aria-label="打开 ${esc(record.label)}" ${record.count ? '' : 'disabled'}>打开阶梯</button>
+      ${canDelete ? `<button data-delete-history="${index}" aria-label="删除 ${esc(record.label)}">删除</button>` : ''}
+    </li>`;
+  }).join('');
+  list.querySelectorAll('[data-history]').forEach(button => {
+    button.onclick = () => readStage('open_history', records[+button.dataset.history].file);
+  });
+  list.querySelectorAll('[data-delete-history]').forEach(button => {
+    button.onclick = () => removeHistory(records[+button.dataset.deleteHistory]);
+  });
+}
+
+// 所有读取入口共享一个后端当前车型，避免交叠请求把版型和原始表分属两辆车。
+function setStageReading(active) {
+  ST.reading = active;
+  $('#btn-scrape-open').disabled = active;
+  $('#btn-scrape-capture').disabled = active;
+  for (const root of $$('#recent-list, #raw-list, #stage-candidates, #capture-filters, #stage-trims, #stage-result-tools, #stage-display-settings, #ladder-visual')) {
+    root.inert = active;
+  }
+}
+
+async function readStage(method, ...args) {
+  if (ST.reading) return;
+  setStageReading(true);
+  const status = $('#scrape-status');
+  status.className = 'status';
+  status.textContent = method === 'stage_search' ? '正在搜索车型…' : '正在读取配置…';
+  status.title = '';
+  try {
+    const result = await api(method, ...args);
+    handleStageResult(result);
+    return result;
+  } catch (error) {
+    status.className = 'status err';
+    status.textContent = error.message || '读取失败，请重试';
+  } finally {
+    setStageReading(false);
+  }
+}
+
+async function removeHistory(record) {
+  if (ST.reading || !window.confirm(`删除历史记录「${record.label}」？\n原始数据移入回收站，已导出的文档保留。`)) return;
+  setStageReading(true);
+  try {
+    const result = await api('remove_vehicle_history', record.file);
+    if (result.cleared_stage !== false) {
+      ST.stage = {trims: [], seriesId: '', model: ''};
+      stageDisplayRevision++;
+      document.querySelector('#ladder-visual')?.remove();
+      StageDisplaySettings.refresh();
+      $('#stage-trims').hidden = true;
+      $('#stage-display-settings').hidden = true;
+      $('#md-preview').hidden = true;
+      $('#md-preview-text').textContent = '';
+      $('#raw-inspector').replaceChildren();
+      $('#raw-filter').oninput = null;
+      $('#scrape-status').textContent = '';
+      $('#scrape-status').title = '';
+      $('#stage-export-status').textContent = '';
+      syncActionButtons();
+    }
+    if (!ST.plan && $('#diff-vehicle').value === record.file) {
+      $('#diff-vehicle').value = '';
+      await selectCompetitor();
+      $('#diff-status').textContent = '竞品历史已删除，请重新选择';
+    }
+    await Promise.all([refreshRawList(), refreshDiffSelects()]);
+    toast('历史记录已移入回收站', 'ok');
+  } catch {
+    // api() 已显示错误，保留列表供重试。
+  } finally {
+    setStageReading(false);
+  }
+}
+
+$('#history-filter').addEventListener('input', filterHistory);
+$('#history-filter').addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') $('#raw-list [data-history]:enabled')?.click();
+  if (event.key === 'Escape' && !event.target.value) {
+    $('#raw-history').open = false;
+    $('#btn-open-history').focus();
+  }
+});
+$('#btn-open-history').onclick = () => {
+  const history = $('#raw-history');
+  history.open = !history.open;
 };
-$('#raw-history').addEventListener('toggle', () =>
-  $('#btn-open-history').setAttribute('aria-expanded', String($('#raw-history').open)));
+$('#history-all').onclick = () => { $('#raw-history').open = true; };
+$('#raw-history').addEventListener('toggle', () => {
+  const open = $('#raw-history').open;
+  $('#btn-open-history').setAttribute('aria-expanded', String(open));
+  $('#history-toggle-label').textContent = open ? '收起历史' : '历史车型';
+  if (open) {
+    $('#history-filter').value = '';
+    filterHistory();
+    $('#history-filter').focus();
+    $('#history-filter').select();
+  }
+});
 $('#scrape-series').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.isComposing) $('#btn-scrape-open').click();
 });
@@ -361,49 +497,41 @@ $("#btn-scrape-open").addEventListener("click", async () => {
   if (button.disabled) return;
   const sid = $("#scrape-series").value.trim();
   if (!sid) return toast("请输入车型名称或汽车之家配置页网址", "err");
-  button.disabled = true;
   button.textContent = '正在读取…';
-  $("#btn-scrape-capture").hidden = true;
-  const cf = $('#capture-filters'); if (cf) { cf.hidden = true; cf.open = false; }
-  $("#scrape-status").textContent = "搜索和读取中…";
-  $("#scrape-status").className = "status";
+  $('#btn-scrape-capture').hidden = true;
+  $('#stage-candidates').hidden = true;
+  const filters = $('#capture-filters');
+  if (filters) { filters.hidden = true; filters.open = false; }
   try {
-    const res = await api("stage_search", sid, "");
-    handleStageResult(res);
-  } catch (error) {
-    $('#scrape-status').textContent = error.message || '读取失败，请重试';
-    $('#scrape-status').className = 'status err';
+    await readStage('stage_search', sid, '');
   } finally {
-    button.disabled = false;
     button.textContent = '搜索车型';
   }
 });
 
 $("#btn-scrape-capture").addEventListener("click", async () => {
-  const button = $("#btn-scrape-capture");
+  const button = $('#btn-scrape-capture');
   if (button.disabled) return;
-  button.disabled = true;
-  button.textContent = "正在读取…";
+  button.textContent = '正在读取…';
   try {
-    const res = await api("stage_continue");
-    handleStageResult(res);
-  } catch (error) {
-    $("#scrape-status").textContent = error.message || "继续读取失败，请完成验证后重试";
-    $("#scrape-status").className = "status err";
+    await readStage('stage_continue');
   } finally {
-    button.disabled = false;
-    button.textContent = "验证后继续读取";
+    button.textContent = '验证后继续读取';
   }
 });
 
 function handleStageResult(res) {
   $("#btn-scrape-capture").hidden = !res.needs_browser;
-  if (res.filters) { renderCaptureFilters(res.filters); return; }
+  if (res.filters) {
+    $('#scrape-status').textContent = '请确认抓取条件。';
+    renderCaptureFilters(res.filters);
+    return;
+  }
   if (res.candidates) {
     const cf = $('#capture-filters'); if (cf) { cf.hidden = true; cf.open = false; }
     $("#stage-candidates").hidden = false;
-    $("#stage-candidate-list").innerHTML = res.candidates.map(c => `<button class="candidate" data-sid="${c.id}">${esc(c.name)}（车系 ${c.id}）</button>`).join(" ");
-    $$(".candidate").forEach(b => b.addEventListener("click", async () => handleStageResult(await api("stage_choose_series", b.dataset.sid))));
+    $("#stage-candidate-list").innerHTML = res.candidates.map(c => `<button class="candidate" data-sid="${esc(c.id)}">${esc(c.name)}（车系 ${esc(c.id)}）</button>`).join(" ");
+    $$(".candidate").forEach(b => b.addEventListener("click", () => readStage('stage_choose_series', b.dataset.sid)));
     $("#scrape-status").textContent = "请选择要抓取的车系";
     return;
   }
@@ -412,14 +540,21 @@ function handleStageResult(res) {
   $("#stage-candidates").hidden = true;
   $('#raw-history').open=false;
   const filters=$('#capture-filters'); if(filters){filters.open=false;filters.hidden=true;}
-  $('#raw-inspector').hidden=true; $('#raw-inspector').replaceChildren(); $('#md-preview').hidden=true; $('#stage-export-status').textContent='';
+  $('#raw-inspector').hidden = true;
+  $('#raw-inspector').replaceChildren();
+  $('#raw-filter').oninput = null;
+  $('#inspect-raw').ariaExpanded = 'false';
+  $('#inspect-raw').textContent = '查看完整配置';
+  $('#md-preview').hidden = true;
+  $('#md-preview-text').textContent = '';
+  $('#stage-export-status').textContent = '';
   ST.stage = {trims: res.trims, seriesId: res.series_id, model: res.model};
   StageDisplaySettings.refresh();
   $("#scrape-status").textContent = `已读取 ${res.model} · ${res.trims.length} 个版型 · ${res.rows} 行完整配置`;
   $("#scrape-status").title = res.raw_path || '';
   $("#scrape-status").className = "status ok";
   renderStageTrimEditor();
-  refreshRawList();
+  if (res.raw_path) refreshRawList();
 }
 
 function renderCaptureFilters(filters) {
@@ -444,8 +579,12 @@ function renderCaptureFilters(filters) {
     button.disabled=true; button.textContent='正在抓取…';
     status.className='status'; status.textContent='正在读取配置，请稍候';
     try {
-      const result=await api('stage_apply_filters', selected);
-      handleStageResult(result);
+      const result = await readStage('stage_apply_filters', selected);
+      if (!result) {
+        status.className = 'status err';
+        status.textContent = $('#scrape-status').textContent;
+        return;
+      }
       status.className=result.ok?'status':'status err';
       status.textContent=result.needs_browser ? '请完成浏览器验证后继续' : result.ok?'配置读取完成':result.error || '抓取失败，请重试';
     } catch (error) {
@@ -526,7 +665,18 @@ $('#btn-stage-export').before(previewButton);
 previewButton.onclick = async () => {
   const revision = stageDisplayRevision;
   const plan = stagePlan();
-  const res = await api('stage_preview', plan);
+  if (previewButton.disabled || previewButton.dataset.busy) return;
+  setActionBusy(previewButton, true);
+  previewButton.textContent = '正在生成…';
+  let res;
+  try {
+    res = await api('stage_preview', plan);
+  } catch {
+    return;
+  } finally {
+    setActionBusy(previewButton, false);
+    previewButton.textContent = '查看配置阶梯图';
+  }
   if (revision !== stageDisplayRevision) return;
   if (!res.ok) return toast(res.error, 'err');
   document.querySelector('#ladder-visual')?.remove();
@@ -706,13 +856,27 @@ $('#stage-trim-editor').addEventListener('change', () => {
 $("#btn-stage-export").addEventListener("click", async () => {
   const revision = stageDisplayRevision;
   const plan = stagePlan();
-  const res=await api("stage_export",plan,ST.stage.model+'-配置阶梯',true);
-  if (res.cancelled) return;
-  if (revision !== stageDisplayRevision) return toast('已导出：'+res.path+'。不展示清单已更新，请重新导出。');
-  $('#md-preview').hidden=false; $('#md-preview-text').textContent=res.md;
-  $("#stage-export-status").textContent=res.ok?'✓ 已导出：'+res.path:'✕ '+res.error;
-  $("#stage-export-status").className=res.ok?'status ok':'status err';
-  if(res.ok) { ST.stage.exported=true; window.syncWorkspace?.(); }
+  const button = $('#btn-stage-export');
+  if (button.disabled || button.dataset.busy) return;
+  setActionBusy(button, true);
+  try {
+    const res = await api('stage_export', plan, ST.stage.model + '-配置阶梯', true);
+    if (res.cancelled) return;
+    if (revision !== stageDisplayRevision) {
+      return toast('已导出：' + res.path + '。车型或展示设置已更新，请重新导出。');
+    }
+    $('#md-preview').hidden = false;
+    $('#md-preview-text').textContent = res.md;
+    $('#stage-export-status').textContent = '已导出：' + res.path;
+    $('#stage-export-status').className = 'status ok';
+    ST.stage.exported = true;
+  } catch (error) {
+    if (revision !== stageDisplayRevision) return;
+    $('#stage-export-status').textContent = error.message || '导出失败，请重试。';
+    $('#stage-export-status').className = 'status err';
+  } finally {
+    setActionBusy(button, false);
+  }
 });
 
 /* ---------- ② 竞品阶梯 ---------- */
@@ -927,82 +1091,104 @@ $("#diff-close-valuation").addEventListener("click", async () => {
 });
 
 async function loadCurrentValuation(force=false) {
-  if(ST.plan)return toast('当前使用方案保存的规则；请先退出方案再修改全局规则。','err');
-  if (ST.valuation && !force) return renderValuation();
-  const res = await api("current_valuation");
-  if (!res.ok) return;
-  ST.valuation = res.valuation;
-  ST.valuationPath = res.path;
-  valuationEditorSchema = res.editor_schema || {};
-  $("#valuation-info").textContent = res.customized ? "当前使用：已保存的自定义规则" : "当前使用：内置默认规则";
-  await renderValuation();
+  if (ST.valuation && !force) return;
+  return runValuationAction(async () => {
+    const res = await api("current_valuation");
+    if (!res.ok || ST.plan) return;
+    ST.valuation = res.valuation;
+    ST.valuationPath = res.path;
+    valuationEditorSchema = res.editor_schema || {};
+    $("#valuation-info").textContent = res.customized ? "当前使用：已保存的自定义规则" : "当前使用：内置默认规则";
+    await renderValuation();
+  });
 }
 
-$("#btn-make-template").addEventListener("click", async () => {
-  if(ST.plan)return toast('请先退出方案再修改全局规则。','err');
-  if (ST.valuation) {
-    if (!collectValuationEdits()) return;
-    const saved = await api("save_current_valuation", ST.valuation);
-    if (!saved.ok) return;
-    ST.valuation = saved.valuation;
-    invalidateDiff();
-  }
-  const res = await api("make_valuation_template");
-  if (res.ok) {
-    $('#valuation-info').textContent='当前使用：已保存的自定义规则';
-    toast("规则已保存并应用，Excel 已导出：\n" + res.path, "ok");
-  }
-});
+let valuationEditRevision = 0;
 
-$("#btn-load-valuation").addEventListener("click", async () => {
-  if(ST.plan)return toast('请先退出方案再修改全局规则。','err');
+function valuationEdited() {
+  valuationEditRevision++;
+  $('#valuation-info').textContent = '有未保存的修改，保存后用于对比。';
+}
+
+async function runValuationAction(action, {allowEdits = false} = {}) {
+  if (ST.plan) return toast('请先退出方案再修改全局规则。', 'err');
+  if (ST.valuationBusy) return;
+  ST.valuationBusy = true;
+  $('#valuation-table-wrap').inert = !allowEdits;
+  syncActionButtons();
+  try {
+    await action();
+  } finally {
+    ST.valuationBusy = false;
+    $('#valuation-table-wrap').inert = false;
+    syncActionButtons();
+  }
+}
+
+async function saveCurrentValuation(exportExcel) {
+  const model = ST.valuation;
+  if (!model) return toast("赋值规则尚未载入", "err");
+  if (!collectValuationEdits()) return;
+  const revision = valuationEditRevision;
+  const saved = await api("save_current_valuation", model);
+  if (!saved.ok) return;
+  if (!ST.plan) invalidateDiff();
+  // A save response describes the submitted values, not edits typed while it was pending.
+  if (model === ST.valuation && revision === valuationEditRevision) {
+    ST.valuation = saved.valuation;
+    ST.valuationPath = saved.path;
+    ValuationEditor.replaceModel(saved.valuation);
+    $('#valuation-info').textContent = '已保存，后续对比默认使用此规则。';
+  }
+  let message = '赋值规则已保存并立即生效';
+  if (exportExcel) {
+    const result = await api("make_valuation_template");
+    if (!result.ok) return;
+    message = '规则已保存并应用，Excel 已导出：\n' + result.path;
+  }
+  if (revision !== valuationEditRevision) message += '\n保存期间的修改尚未保存。';
+  toast(message, 'ok');
+}
+
+$("#btn-make-template").addEventListener("click", () =>
+  runValuationAction(() => saveCurrentValuation(true), {allowEdits: true}));
+
+$("#btn-load-valuation").addEventListener("click", () => runValuationAction(async () => {
   const path = await api("open_file_dialog", ["赋值表 (*.xlsx;*.json)"]);
-  if (!path || path.error) return;
+  if (!path || path.error || ST.plan) return;
   const res = await api("load_valuation", path);
-  if (res.ok) {
+  if (res.ok && !ST.plan) {
     ST.valuation = res.valuation;
     valuationEditorSchema = res.editor_schema || valuationEditorSchema;
     $("#valuation-info").textContent = "已导入，点击“保存并立即应用”后生效：" + path;
-    renderValuation();
+    await renderValuation();
   }
-});
+}));
 
-$("#btn-save-valuation").addEventListener("click", async () => {
-  if(ST.plan)return toast('请先退出方案再修改全局规则。','err');
-  if (!ST.valuation) return toast("赋值规则尚未载入", "err");
-  if (!collectValuationEdits()) return;
-  const res = await api("save_current_valuation", ST.valuation);
-  if (!res.ok) return;
-  ST.valuation = res.valuation;
-  ST.valuationPath = res.path;
-  invalidateDiff();
-  $("#valuation-info").textContent = "已保存；后续对比默认使用此规则";
-  await refreshDiffSelects();
-  toast("赋值规则已保存并立即生效", "ok");
-});
+$("#btn-save-valuation").addEventListener("click", () =>
+  runValuationAction(() => saveCurrentValuation(false), {allowEdits: true}));
 
-$("#btn-reset-valuation").addEventListener("click", async () => {
-  if(ST.plan)return toast('请先退出方案再修改全局规则。','err');
+$("#btn-reset-valuation").addEventListener("click", () => runValuationAction(async () => {
   if (!window.confirm("恢复所有内置默认赋值？已保存的自定义规则将被移除。")) return;
   const res = await api("reset_current_valuation");
-  if (!res.ok) return;
+  if (!res.ok || ST.plan) return;
   ST.valuation = res.valuation;
+  ST.valuationPath = res.path;
   valuationEditorSchema = res.editor_schema || {};
   invalidateDiff();
   $("#valuation-info").textContent = "已恢复内置默认规则";
   await renderValuation();
   toast("已恢复内置默认赋值", "ok");
-});
+}));
 
 async function renderValuation() {
   const v = ST.valuation;
   if (!v) return;
   const cl = await loadChecklist();
+  if (v !== ST.valuation) return;
   const nameByNo = {};
   for (const it of cl.items) nameByNo[it.no] = it.md_name || it.name;
-  const byNo = {};
-  for (const it of v.items) byNo[it.no] = it;
-  ValuationEditor.mount($("#valuation-table-wrap"), v, valuationEditorSchema, nameByNo);
+  ValuationEditor.mount($("#valuation-table-wrap"), v, valuationEditorSchema, nameByNo, valuationEdited);
 }
 
 function collectValuationEdits() {
@@ -1017,19 +1203,21 @@ function collectValuationEdits() {
 /* ---------- ⑤ 对比 ---------- */
 async function refreshDiffSelects() {
   if (ST.plan) { syncActionButtons(); return; }
+  ST.selectsRevision = (ST.selectsRevision || 0) + 1;
+  const revision = ST.selectsRevision;
+  const [snaps, vals, history] = await Promise.all([
+    api("list_files", "快照"), api("list_files", "赋值"), api('vehicle_history'),
+  ]);
+  if (ST.plan || revision !== ST.selectsRevision) return;
   const previousSelf = $('#diff-snapshot').value;
   const previousLeft = $('#diff-left-vehicle').value;
   const previousValuation = $('#diff-valuation').value;
-  const [snaps, lads, vals] = await Promise.all([
-    api("list_files", "快照"), api("list_files", "阶梯"), api("list_files", "赋值"),
-  ]);
-  if(ST.plan)return;
-  fillSelect("#diff-snapshot", snaps.filter(f=>f.endsWith('.json')));
+  const snapshots = snaps.filter(f => f.endsWith('.json'));
+  fillSelect('#diff-snapshot', snapshots, snapshots.length ? '' : '请先导入或添加本品');
   fillSelect("#diff-valuation", vals.filter(f=>(f.endsWith('.json') || f.endsWith('.xlsx')) && f !== '当前赋值规则.json'), "当前已保存赋值规则（默认）");
-  const history = await api('vehicle_history');
-  if(ST.plan)return;
   const sel = $('#diff-vehicle'); const previous = sel.value;
-  sel.innerHTML = '<option value="">请选择已抓取的竞品</option>'+history.map(r=>`<option value="${esc(r.file)}">${esc(r.label)}</option>`).join('');
+  sel.innerHTML = '<option value="">请选择已抓取的竞品</option>' +
+    history.filter(r => r.count !== 0).map(r => `<option value="${esc(r.file)}">${esc(r.label)}</option>`).join('');
   if ([...sel.options].some(o=>o.value===previous)) sel.value=previous;
   const left=$('#diff-left-vehicle'), oldLeft=left.value;
   left.innerHTML=sel.innerHTML;
@@ -1038,6 +1226,7 @@ async function refreshDiffSelects() {
   if (selfChanged) {
     clearComparisonSelf();
     await rebuildPairs();
+    if (ST.plan || revision !== ST.selectsRevision) return;
   }
   if ($('#diff-valuation').value !== previousValuation) invalidateDiff();
   if (sel.value !== ST.competitorFile || (sel.value && !ST.ladder)) await selectCompetitor();
@@ -1077,16 +1266,29 @@ async function rebuildPairs() {
   const competitor=$('#diff-mode').value==='competitor';
   const [sn, ld] = [competitor ? $('#diff-left-vehicle').value : $("#diff-snapshot").value, $("#diff-ladder").value];
   if (!sn || !ld) return;
-  const sp = ST.plan ? ST.plan.paths.left : await api("workdir_path", "快照", sn);
-  const lp = ST.plan ? ST.plan.paths.right : await api("workdir_path", "阶梯", ld);
-  const [sres, lres] = [competitor ? await api(ST.plan ? 'load_ladder' : 'prepare_competitor',ST.plan ? sp : sn) : await api("load_snapshot", sp), await api("load_ladder", lp)];
+  const plan = ST.plan;
+  async function leftTrims() {
+    if (competitor && !plan) return (await api('prepare_competitor', sn)).ladder.trims;
+    const path = plan ? plan.paths.left : await api('workdir_path', '快照', sn);
+    const loaded = await api(competitor ? 'load_ladder' : 'load_snapshot', path);
+    return (competitor ? loaded.ladder : loaded.snapshot).trims;
+  }
+  async function rightTrims() {
+    // 刚选中的竞品已经带回版型，避免再次传输完整原始配置。
+    if (!plan && ST.ladder?.trims && ST.ladderPath?.split(/[\\/]/).pop() === ld) {
+      return ST.ladder.trims;
+    }
+    const path = plan ? plan.paths.right : await api('workdir_path', '阶梯', ld);
+    return (await api('load_ladder', path)).ladder.trims;
+  }
+  const [left, right] = await Promise.all([leftTrims(), rightTrims()]);
   if (revision !== ST.pairsRevision) return;
-  const st = (competitor ? sres.ladder : sres.snapshot).trims.map((t) => t.name);
-  const ct = lres.ladder.trims.map((t) => t.name);
+  const st = left.map(t => t.name);
+  const ct = right.map(t => t.name);
   box.dataset.selfTrims = JSON.stringify(st);
   box.dataset.compTrims = JSON.stringify(ct);
-  setPairGuidePrices('self', (competitor ? sres.ladder : sres.snapshot).trims);
-  setPairGuidePrices('comp', lres.ladder.trims);
+  setPairGuidePrices('self', left);
+  setPairGuidePrices('comp', right);
   addPairRow(st, ct);
 }
 
@@ -1326,6 +1528,11 @@ $("#btn-export-result").addEventListener("click", async () => {
 /* ---------- ⑥ 设置 ---------- */
 async function initSettings() {
   const p = await api("ping");
+  if (p.dock_position && !dockPositionChanged) {
+    layout.classList.toggle('dock-left', p.dock_position === 'left');
+    syncDockPositionLabel();
+  }
+  $('#sidebar-version').textContent = p.version ? 'v' + p.version : '';
   $("#set-workdir").textContent = p.workdir;
   $("#set-rules").textContent = p.rules + "（engine/rules/，可热更新）";
 }
@@ -1338,9 +1545,7 @@ $("#btn-check-browser").addEventListener("click", async () => {
 
 /* ---------- init ---------- */
 window.addEventListener("pywebviewready", async () => {
-  await initSettings();
-  await loadChecklist();
-  refreshRawList();
+  await Promise.allSettled([initSettings(), loadChecklist(), refreshRawList()]);
 });
 // 浏览器直开（无 pywebview）时给提示
 setTimeout(() => {
@@ -1569,14 +1774,49 @@ function rawConfigurationTable(raw, indices) {
     '</tr></thead><tbody>' + raw.rows.map(row => '<tr><td>' + esc(row.name) + '</td>' +
       indices.map(i => '<td>' + esc(cell(row.cells[i])) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
 }
-$('#inspect-raw').onclick=async()=>{
-  const wrap=$('#raw-inspector');
-  if(!wrap.hidden) {wrap.hidden=true;return;}
-  const {raw}=await api('stage_get_raw');
-  wrap.innerHTML=rawConfigurationTable(raw, raw.trims.map((_, i) => i));
-  wrap.hidden=false;
+$('#inspect-raw').onclick = async () => {
+  const wrap = $('#raw-inspector');
+  const button = $('#inspect-raw');
+  if (button.disabled) return;
+  if (!wrap.hidden) {
+    wrap.hidden = true;
+    button.ariaExpanded = 'false';
+    button.textContent = '查看完整配置';
+    return;
+  }
+  const stage = ST.stage;
+  button.disabled = true;
+  try {
+    if (!wrap.querySelector('table')) {
+      const {raw} = await api('stage_get_raw');
+      if (stage !== ST.stage) return;
+      wrap.innerHTML = rawConfigurationTable(raw, raw.trims.map((_, i) => i));
+      const input = $('#raw-filter');
+      const rows = Array.from(wrap.querySelectorAll('tbody tr'));
+      const values = rows.map(row => row.textContent);
+      input.value = '';
+      input.oninput = () => {
+        let visible = 0;
+        rows.forEach((row, i) => {
+          const item = raw.rows[i];
+          row.hidden = !ConfigEditor.fuzzyMatch(input.value, [item.name, item.group], values[i]);
+          if (!row.hidden) visible++;
+        });
+        $('#raw-count').textContent = `显示 ${visible} / ${rows.length} 项`;
+        wrap.scrollTop = 0;
+      };
+      input.oninput();
+    }
+    wrap.hidden = false;
+    button.ariaExpanded = 'true';
+    button.textContent = '收起完整配置';
+    $('#raw-filter').focus({preventScroll: true});
+  } catch (error) {
+    if (stage === ST.stage) $('#scrape-status').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 };
-
 
 // PPT import is local, draft-first, and requires explicit review before persistence.
 ST.pptPath=''; ST.pptDraft=null;

@@ -5,6 +5,74 @@ from lxml import html
 from test_frontend_comparison_state import run_node
 
 
+def test_history_filters_latest_records_and_deleting_another_capture_keeps_current_preview():
+    run_node(r"""
+load('async function refreshRawList()', '$("#btn-scrape-open").addEventListener');
+const current = ST.stage = {model:'Q05', trims:[{name:'基础版'}]};
+const captures = [
+  {file:'a.json', label:'Q05 2025款', model:'Q05', count:3, scraped_at:'2025-09-12'},
+  {file:'broken.json', label:'数据无法读取', count:0},
+  {file:'b.json', label:'元 UP 2026款', model:'元 UP', count:2, scraped_at:'2026-02-01'},
+];
+context.api=async(method,file)=>{
+  if (method==='vehicle_history') return [...captures];
+  assert.strictEqual(method,'remove_vehicle_history');
+  assert.strictEqual(file,'b.json');
+  return {ok:true,cleared_stage:false};
+};
+context.refreshDiffSelects=async()=>{};
+await context.refreshRawList();
+const recent=node('#recent-list').innerHTML;
+assert(recent.indexOf('元 UP') < recent.indexOf('Q05'));
+assert(!recent.includes('数据无法读取'));
+node('#history-filter').value='元up 2026';
+await context.filterHistory();
+assert(node('#raw-list').innerHTML.includes('元 UP'));
+assert(!node('#raw-list').innerHTML.includes('Q05'));
+await context.removeHistory(captures[2]);
+assert.strictEqual(ST.stage,current);
+assert.strictEqual(node('#stage-trims').hidden,false);
+""")
+
+
+def test_history_open_and_live_search_cannot_replace_each_other_in_flight():
+    run_node(r"""
+load('function setStageReading(', 'async function removeHistory(');
+let resolveRead;
+const calls=[];
+context.api=(method, file)=>{
+  calls.push([method,file]);
+  return new Promise(resolve=>resolveRead=resolve);
+};
+context.handleStageResult=result=>ST.stage=result;
+const pending=context.readStage('open_history','one.json');
+await context.readStage('stage_search','second');
+assert.strictEqual(node('#btn-scrape-open').disabled,true);
+assert.deepStrictEqual(calls,[['open_history','one.json']]);
+resolveRead({model:'first'});await pending;
+assert.strictEqual(ST.stage.model,'first');
+assert.strictEqual(node('#btn-scrape-open').disabled,false);
+""")
+
+
+def test_late_original_table_does_not_appear_after_vehicle_switch():
+    run_node(r"""
+load("$('#inspect-raw').onclick", '// PPT import is local');
+ST.stage={model:'Old'};
+const button=node('#inspect-raw'), wrap=node('#raw-inspector');
+wrap.hidden=true;wrap.querySelector=()=>null;
+let resolveRead;
+context.api=()=>new Promise(resolve=>resolveRead=resolve);
+const pending=button.onclick();
+ST.stage={model:'New'};
+resolveRead({raw:{trims:[],rows:[]}});await pending;
+assert.strictEqual(wrap.hidden,true);
+assert.strictEqual(wrap.innerHTML,'');
+assert.strictEqual(button.disabled,false);
+assert(!node('#scrape-status').textContent);
+""")
+
+
 def test_display_settings_are_initially_hidden_directly_below_the_trim_selection_card():
     document = html.fromstring(Path('ui/index.html').read_text(encoding='utf-8'))
     settings = document.xpath('//*[@id="stage-display-settings"]')
@@ -38,6 +106,7 @@ assert.strictEqual(removed,1);
 assert.strictEqual(vm.runInContext('stageDisplayRevision',context),1);
 
 const record={file:'capture.json',label:'测试车',count:1};
+node('#raw-history').open=true;
 const deleting={dataset:{deleteHistory:'0'}}, opening={dataset:{history:'0'}};
 node('#raw-list').querySelectorAll=selector=>selector==='[data-delete-history]'?[deleting]:[opening];
 let records=[record];context.refreshDiffSelects=async()=>{};
@@ -81,7 +150,7 @@ node('#stage-result-tools').after=panel=>{
   siblings.splice(index+1,0,panel);panel.parentElement=parent;
 };
 context.StageDisplaySettings={mount(root,options){afterSaved=options.onSaved;}};
-context.previewButton={};context.stagePlan=()=>[{target:0,base:null}];
+context.previewButton={dataset:{}};context.stagePlan=()=>[{target:0,base:null}];
 context.StageEditor={mount(){}};context.window.StageEditor=context.StageEditor;
 ST.stage={model:'车型',trims:[{name:'基础'}]};
 load('let stageDisplayRevision =', 'const previewButton =');
@@ -295,7 +364,7 @@ def test_saving_exclusions_discards_in_flight_old_preview_and_markdown():
 let afterSaved, resolveOld, removed=0, messages=[];
 context.StageDisplaySettings={mount(root,options){afterSaved=options.onSaved;}};
 context.document={querySelector(){return {remove(){removed++;}};}};
-context.previewButton={};context.stagePlan=()=>[{target:0,base:null}];
+context.previewButton={dataset:{}};context.stagePlan=()=>[{target:0,base:null}];
 context.toast=message=>messages.push(message);ST.stage={model:'车型'};
 load('let stageDisplayRevision =', 'const previewButton =');
 load('previewButton.onclick =', "$('#stage-trim-editor').addEventListener");

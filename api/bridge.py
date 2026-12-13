@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import stat
 import sys
 import traceback
 import re
@@ -42,6 +43,9 @@ class Bridge:
         self._acquire_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='carkit-browser')
         self._closed = False
         self.stage_raw = None
+        self._stage_path = None
+        self._history_lock = Lock()
+        self._history_cache = {}
         self._comparison_records = {}
         self._plan_sessions = {}
         from engine.updater import AppUpdater
@@ -85,8 +89,24 @@ class Bridge:
     # ---------- 通用 ----------
 
     def ping(self):
+        # WebView 的私密会话会在退出时清除 localStorage。
+        try:
+            prefs = json.loads(Path(self.workdir, '工作台设置.json').read_text(encoding='utf-8'))
+            dock = prefs.get('dock_position')
+        except (OSError, ValueError, AttributeError):
+            dock = None
         return {"ok": True, "version": __version__, "rules": self.rules.version,
-                "workdir": self.workdir}
+                "workdir": self.workdir, "dock_position": "bottom" if dock == "bottom" else "left"}
+
+    def save_dock_position(self, position):
+        if position not in ('left', 'bottom'):
+            return {'ok': False, 'error': '无效的停靠位置'}
+        try:
+            path = Path(self.workdir, '工作台设置.json')
+            atomic_write_text(path, json.dumps({'dock_position': position}) + '\n')
+            return {'ok': True}
+        except OSError:
+            return {'ok': False, 'error': '停靠位置已切换，工作目录无法保存设置。'}
 
     def check_app_update(self):
         if self._install_started or self._update_download_lock.locked():
@@ -321,33 +341,58 @@ class Bridge:
                 raise ValueError('回收站路径无效')
             recycle.mkdir(parents=True, exist_ok=True)
             target = recycle / (source.stem + '-' + uuid.uuid4().hex[:8] + '.json')
-            source.rename(target)
-            self.stage_raw = None
-            return {'ok': True, 'path': str(target)}
+            with self._history_lock:
+                source.rename(target)
+                cleared_stage = source == self._stage_path
+                if cleared_stage:
+                    self.stage_raw = self._stage_path = None
+            return {'ok': True, 'path': str(target), 'cleared_stage': cleared_stage}
         except Exception as exc:
             return {'ok': False, 'error': str(exc)}
 
+    @staticmethod
+    def _history_summary(path):
+        raw = rawschema.detect_and_load(str(path))
+        names = ' '.join(t.full or t.short for t in raw.trims)
+        years = sorted(set(re.findall(r'(20\d{2})\s*款', names)))
+        date = raw.scraped_at[:19].replace('T', ' ') if raw.scraped_at else '日期未记录'
+        label = f"{raw.model or '未命名车型'} · {' / '.join(years)+'款' if years else '年款未记录'} · {len(raw.trims)}个版型 · {date}"
+        return {'file': path.name, 'label': label, 'count': len(raw.trims),
+                'model': raw.model or '', 'years': years, 'scraped_at': raw.scraped_at or ''}
+
     def vehicle_history(self):
-        records = []
-        for filename in self.list_files('raw'):
-            if not filename.lower().endswith('.json'):
-                continue
-            try:
-                raw = rawschema.detect_and_load(os.path.join(self.workdir, 'raw', filename))
-                years = sorted(set(re.findall(r'(20\d{2})款', ' '.join(t.full for t in raw.trims))))
-                date = raw.scraped_at[:19].replace('T', ' ') if raw.scraped_at else '日期未记录'
-                label = f"{raw.model or '未命名车型'} · {' / '.join(years)+'款' if years else '年款未记录'} · {len(raw.trims)}个版型 · {date}"
-                records.append({'file': filename, 'label': label, 'count': len(raw.trims)})
-            except Exception:
-                records.append({'file': filename, 'label': filename+'（数据无法读取）', 'count': 0})
-        return records
+        # 两个工作页共享历史记录。仅缓存摘要，打开及对比时始终读取原始文件。
+        with self._history_lock:
+            records = []
+            cache = {}
+            for filename in self.list_files('raw'):
+                if not filename.lower().endswith('.json'):
+                    continue
+                path = Path(self.workdir, 'raw', filename)
+                try:
+                    info = path.lstat()
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    key = (filename, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    summary = self._history_cache.get(key) or self._history_summary(path)
+                    cache[key] = summary
+                    records.append(copy.deepcopy(summary))
+                except FileNotFoundError:
+                    continue
+                except Exception:
+                    records.append({'file': filename, 'label': filename+'（数据无法读取）',
+                                    'count': 0, 'model': '', 'years': [], 'scraped_at': ''})
+            self._history_cache = cache
+            return records
 
     def open_history(self, filename):
         try:
-            raw_path = self._safe_workspace_file('raw', filename, suffixes=('.json',), label='历史记录')
-            raw = rawschema.detect_and_load(str(raw_path))
-            stage_one.validate_raw(raw)
-            self.stage_raw = raw
+            with self._history_lock:
+                raw_path = self._safe_workspace_file('raw', filename, suffixes=('.json',), label='历史记录')
+                raw = rawschema.detect_and_load(str(raw_path))
+                stage_one.validate_raw(raw)
+                self.stage_raw = raw
+                self._stage_path = raw_path
             return {'ok': True, 'model': raw.model, 'series_id': raw.series_id,
                     'trims': [{'name': t.short, 'full': t.full, 'price_guide': t.price_guide} for t in raw.trims],
                     'rows': len(raw.rows)}
@@ -514,17 +559,20 @@ class Bridge:
         if not raw.scraped_at:
             raw.scraped_at = datetime.datetime.now().isoformat(timespec='seconds')
         raw_path = self._new_output_path('raw', f'raw-{raw.series_id or raw.model}', '.json')
-        raw.save(raw_path)
-        self.stage_raw = raw
+        with self._history_lock:
+            raw.save(raw_path)
+            self.stage_raw = raw
+            self._stage_path = Path(raw_path).resolve()
         return {"ok": True, "model": raw.model, "series_id": raw.series_id,
                 "trims": [{"idx": t.idx, "name": t.short, "full": t.full,
                            "price_guide": t.price_guide} for t in raw.trims],
                 "rows": len(raw.rows), "complete": True, "raw_path": raw_path}
 
     def stage_get_raw(self):
-        if not self.stage_raw:
+        raw = self.stage_raw
+        if not raw:
             return {"ok": False, "error": "请先抓取车型。"}
-        return {"ok": True, "raw": self.stage_raw.to_dict()}
+        return {"ok": True, "raw": raw.to_dict()}
 
     def _stage_excluded_rows(self):
         defaults = self._validate_stage_exclusions(list(stage_one.DEFAULT_EXCLUDED_ROWS))
@@ -553,11 +601,12 @@ class Bridge:
 
     def stage_display_rules(self):
         try:
-            rows = self.stage_raw.rows if self.stage_raw else []
+            raw = self.stage_raw
+            rows = raw.rows if raw else []
             excluded = self._stage_excluded_rows()
             defaults = self._validate_stage_exclusions(list(stage_one.DEFAULT_EXCLUDED_ROWS))
             standard, optional, packages = set(), {}, set()
-            trim_count = len(self.stage_raw.trims) if self.stage_raw else 0
+            trim_count = len(raw.trims) if raw else 0
             for row in rows:
                 if clean_group(row.group) == '选装包':
                     packages.add(row.name)
@@ -598,9 +647,9 @@ class Bridge:
             return {'ok': False, 'error': str(exc)}
 
     def stage_filters(self):
-        if not self.stage_raw:
-            return {'ok': True, 'filters': []}
         raw = self.stage_raw
+        if not raw:
+            return {'ok': True, 'filters': []}
         fields = [('年款', None), ('能源类型', '能源类型'), ('排量', '排量(L)'),
                   ('变速箱', '变速箱'), ('驱动类型', '驱动方式'), ('四驱形式', '四驱形式')]
         filters = []
@@ -617,9 +666,9 @@ class Bridge:
 
     def stage_preview(self, plan):
         try:
-            if not self.stage_raw:
-                return {"ok": False, "error": "请先选择历史车型或抓取车型。"}
             raw = self.stage_raw
+            if not raw:
+                return {"ok": False, "error": "请先选择历史车型或抓取车型。"}
             stage_one.validate_plan(raw, plan)
             excluded = self._stage_excluded_rows()
             fs = stage_one.features(raw, excluded)
@@ -675,11 +724,12 @@ class Bridge:
 
     def stage_export(self, plan, filename='', choose_path=False):
         try:
-            if not self.stage_raw:
+            raw = self.stage_raw
+            if not raw:
                 return {"ok": False, "error": "请先抓取车型。"}
-            stage_one.validate_plan(self.stage_raw, plan)
-            md = stage_one.render(self.stage_raw, plan, self._stage_excluded_rows())
-            safe = re.sub(r'[^\w\-一-龥]+', '_', filename or self.stage_raw.model or '车型配置阶梯').strip('_')
+            stage_one.validate_plan(raw, plan)
+            md = stage_one.render(raw, plan, self._stage_excluded_rows())
+            safe = re.sub(r'[^\w\-一-龥]+', '_', filename or raw.model or '车型配置阶梯').strip('_')
             path = self._new_output_path('阶梯', safe, '.md')
             if choose_path:
                 selected = self.save_file_dialog(os.path.basename(path), ['Markdown (*.md)'])

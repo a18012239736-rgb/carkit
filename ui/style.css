@@ -115,7 +115,7 @@ button.primary:disabled:hover { border-color:var(--accent); background:var(--acc
 @media (prefers-reduced-motion:no-preference) {
   button:enabled:active:not([aria-haspopup]):not([aria-expanded]):not(.nav-item) { transform:translateY(1px); }
 }
-input[type=text],input[type=number],select,textarea {
+input[type=text],input[type=search],input[type=number],select,textarea {
   min-height:34px;
   padding:7px 10px;
   border:1px solid var(--line-strong);
@@ -127,7 +127,7 @@ input[type=text],input[type=number],select,textarea {
   transition:border-color .15s,box-shadow .15s;
 }
 textarea { resize:vertical; }
-input[type=text]:hover,input[type=number]:hover,select:hover,textarea:hover { border-color:#b7c5cd; }
+input[type=text]:hover,input[type=search]:hover,input[type=number]:hover,select:hover,textarea:hover { border-color:#b7c5cd; }
 input:focus,select:focus,textarea:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--focus-ring); }
 input::placeholder,textarea::placeholder { color:#98a6b0; }
 select {

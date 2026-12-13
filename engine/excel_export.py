@@ -1,17 +1,18 @@
 """Export the current report results as formatted Excel tables."""
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+from openpyxl.styles import Alignment, Font, NamedStyle, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from .rules import display_order_key
 from .render_backup import floor_calculation, missing_metric_reason
+from .storage import atomic_save_workbook
 
 
 def export_report(path, kind, data):
     book = Workbook()
     book.remove(book.active)
-    font = Font(name='Calibri', size=11)
-    alignment = Alignment(vertical='top', wrap_text=True)
+    book.add_named_style(NamedStyle(name='报表正文', font=Font(name='Calibri', size=11),
+                                    alignment=Alignment(vertical='top', wrap_text=True)))
     header_fill = PatternFill('solid', fgColor='245E6B')
     header_font = Font(name='Calibri', bold=True, color='FFFFFF')
 
@@ -23,8 +24,7 @@ def export_report(path, kind, data):
             for cell in row:
                 if isinstance(cell.value, str):
                     cell.data_type = 's'
-                cell.font = font
-                cell.alignment = alignment
+                cell.style = '报表正文'
                 if isinstance(cell.value, (int, float)):
                     cell.number_format = '0.##;[Red]-0.##'
         for cell in ws[1]:
@@ -114,4 +114,4 @@ def export_report(path, kind, data):
             for c in sorted(data['cells'], key=lambda item: (item['pair'], display_order_key(item['no'])))])
     else:
         raise ValueError('不支持的导出类型')
-    book.save(path)
+    atomic_save_workbook(path, book)

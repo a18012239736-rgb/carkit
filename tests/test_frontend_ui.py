@@ -3,6 +3,7 @@ from test_frontend_comparison_state import run_node
 
 def test_vehicle_search_ignores_repeated_clicks_and_recovers_after_failure():
     run_node(r"""
+load('function setStageReading(', 'async function removeHistory(');
 load('$("#btn-scrape-open").addEventListener', '$("#btn-scrape-capture").addEventListener');
 node('#scrape-series').value='启源Q05';
 let rejectSearch, calls=0;
@@ -211,7 +212,7 @@ assert.strictEqual(model.items[0].note,'原有备注');
 
 def test_rule_export_saves_the_edited_rules_before_creating_excel():
     run_node(r"""
-load('$("#btn-make-template").addEventListener', '$("#btn-load-valuation").addEventListener');
+load('async function loadCurrentValuation(', 'async function renderValuation()');
 ST.valuation={items:[{no:40,val:500}]};seedResult();
 const saved={items:[{no:40,val:800}]}, calls=[];
 context.api=async(method,...args)=>{
@@ -232,7 +233,7 @@ assert.strictEqual(ST.diff,null);
 
 def test_rule_export_does_not_create_excel_after_a_failed_save():
     run_node(r"""
-load('$("#btn-make-template").addEventListener', '$("#btn-load-valuation").addEventListener');
+load('async function loadCurrentValuation(', 'async function renderValuation()');
 ST.valuation={items:[]};seedResult();
 context.api=async method=>{
   assert.strictEqual(method,'save_current_valuation');
@@ -240,4 +241,58 @@ context.api=async method=>{
 };
 await node('#btn-make-template').listeners.click[0]();
 assert.strictEqual(ST.diff.md,'old result');
+assert.strictEqual(ST.valuationBusy,false);
+""")
+
+
+def test_rule_saves_keep_current_editor_and_preserve_edits_during_save():
+    run_node(r"""
+let editor, mounts=0;
+context.Vue={
+  ref:value=>({value}),computed:get=>({get value(){return get();}}),
+  createApp:options=>({mount(){mounts++;editor=options.setup();},unmount(){}}),
+};
+vm.runInContext(fs.readFileSync('ui/valuation-editor.js','utf8'),context);
+context.ValuationEditor=context.window.ValuationEditor;
+context.loadChecklist=async()=>({items:[{no:40,name:'热泵'}]});
+load('async function loadCurrentValuation(', '/* ---------- ⑤ 对比');
+const table=node('#valuation-table-wrap');
+table.classList={add(){}};
+ST.valuation={items:[{no:40,val:500,params:{per_unit:10}}]};
+await context.renderValuation();
+table.scrollTop=315;
+editor.search.value='热泵';
+const submitted=[];
+let finish;
+context.api=async(method,payload)=>{
+  if(method==='make_valuation_template')return {ok:true,path:'rules.xlsx'};
+  assert.strictEqual(method,'save_current_valuation');
+  const valuation=JSON.parse(JSON.stringify(payload));
+  const item=valuation.items[0];
+  submitted.push([item.val,item.params.per_unit]);
+  if(submitted.length===2)await new Promise(resolve=>finish=resolve);
+  return {ok:true,valuation,path:'rules.json'};
+};
+const save=()=>node('#btn-save-valuation').listeners.click[0]();
+const exportRules=()=>node('#btn-make-template').listeners.click[0]();
+const item=()=>editor.valuation.value.items[0];
+editor.setFixed(item(),'600');
+await save();
+editor.setFixed(item(),'700');
+const pending=exportRules();
+assert.strictEqual(ST.valuationBusy,true);
+assert.strictEqual(table.inert,false);
+editor.setParam(item(),'per_unit','15');
+await save();
+assert.strictEqual(submitted.length,2);
+finish();await pending;
+assert.strictEqual(ST.valuationBusy,false);
+assert(node('#valuation-info').textContent.includes('未保存'));
+await exportRules();
+editor.setFixed(item(),'800');
+await save();
+assert.deepStrictEqual(submitted,[[600,10],[700,10],[700,15],[800,15]]);
+assert.strictEqual(editor.search.value,'热泵');
+assert.strictEqual(table.scrollTop,315);
+assert.strictEqual(mounts,1);
 """)

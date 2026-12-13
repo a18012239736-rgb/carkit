@@ -25,11 +25,14 @@ def test_valuation_excel_roundtrip_keeps_dynamic_params(tmp_path):
     data = default_valuation(rules)
     by_no = {item['no']: item for item in data['items']}
     by_no[9]['params']['highway_noa'] = 6100
+    by_no[9]['note'] = '=原价 + 确认差额'
     path = tmp_path / 'valuation.xlsx'
     make_template_xlsx(path, rules, by_no)
 
     loaded = normalize_valuation(load_xlsx(path), rules)
-    assert {item['no']: item for item in loaded['items']}[9]['params']['highway_noa'] == 6100
+    restored = next(item for item in loaded['items'] if item['no'] == 9)
+    assert restored['params']['highway_noa'] == 6100
+    assert restored['note'] == by_no[9]['note']
 
 
 def test_invalid_editor_values_are_rejected():

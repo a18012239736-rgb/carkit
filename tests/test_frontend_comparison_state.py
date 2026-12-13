@@ -43,7 +43,7 @@ const context={ST,$:node,$$:()=>node('#pairs-editor').rows,
   esc:String,toast(){},window:{confirm:()=>true},
   syncActionButtons(){},setActionBusy(button,busy){if(busy)button.dataset.busy='1';else delete button.dataset.busy;},
   api:async()=>{throw new Error('unexpected API call');},renderDiff(){node('#diff-result').hidden=false;},
-  collectValuationEdits:()=>true,renderValuation:async()=>{},
+  collectValuationEdits:()=>true,renderValuation:async()=>{},ValuationEditor:{replaceModel(){}},
   addPairRow:(self,comp)=>pair(self[0],comp[0])};
 vm.createContext(context);
 vm.runInContext('let comparisonSelf=null, comparisonSelfPath="", valuationEditorSchema={};',context);
@@ -64,6 +64,25 @@ function seedResult() {ST.diff={md:'old result'};node('#diff-result').hidden=fal
         cwd=ROOT, text=True, encoding='utf-8', capture_output=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_rebuild_pairs_reuses_prepared_right_trims_for_the_selected_file():
+    run_node(r"""
+node('#diff-mode').value='competitor';
+node('#diff-left-vehicle').value='left.json';
+node('#diff-ladder').value='right.json';
+ST.ladder={trims:[{name:'Right',price_guide:12}]};
+ST.ladderPath='C:\\data\\right.json';
+const requests=[];
+context.api=async(method,file)=>{
+  requests.push([method,file]);
+  return {ladder:{trims:[{name:'Left',price_guide:11}]}};
+};
+await context.rebuildPairs();
+assert.deepStrictEqual(requests,[['prepare_competitor','left.json']]);
+assert.deepStrictEqual(JSON.parse(node('#pairs-editor').dataset.compTrims),['Right']);
+assert.strictEqual(JSON.parse(node('#pairs-editor').dataset.guidePrices).comp.Right,12);
+""")
 
 
 def test_revisiting_comparison_keeps_editor_model_and_manual_pairs():
@@ -212,8 +231,7 @@ assert.strictEqual(ST.diff,latest);assert(!node('#diff-result').hidden);
 
 def test_all_rule_save_entry_points_invalidate_previous_results():
     run_node(r"""
-load('$("#btn-make-template").addEventListener', '$("#btn-load-valuation").addEventListener');
-load('$("#btn-save-valuation").addEventListener', 'async function renderValuation()');
+load('async function loadCurrentValuation(', 'async function renderValuation()');
 context.refreshDiffSelects=async()=>{};
 context.api=async()=>({ok:true,valuation:{items:[]},path:'rules.json'});
 ST.valuation={items:[]};

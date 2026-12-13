@@ -6,7 +6,13 @@ let state, component;
 context.Vue={ref:value=>({value}),computed:get=>({get value(){return get();}}),
   createApp:config=>{component=config;return {mount(){state=config.setup();},unmount(){}};}};
 vm.runInContext(fs.readFileSync('ui/stage-editor.js','utf8'),context);
-const host={replaceChildren(){},querySelectorAll(){return[];}};
+const changes=[];
+context.Event=class {constructor(type,options){this.type=type;this.bubbles=options.bubbles;}};
+const host={replaceChildren(){},dispatchEvent(event){
+  assert.strictEqual(event.type,'change');
+  assert.strictEqual(event.bubbles,true);
+  changes.push(stagePlan());
+}};
 const plain=value=>JSON.parse(JSON.stringify(value));
 const stagePlan=()=>plain(context.window.StageEditor.plan(host));
 function mount(prices=[10,11,12,13]) {
@@ -118,4 +124,56 @@ for(const primary of [2,1,3,0,2]) {
 }
 setUsed(1,false);state.chooseBase(3);assertValidPlan();
 setUsed(3,false);assertValidPlan();
+""")
+
+
+def test_bulk_selection_preserves_manual_bases_and_announces_each_new_plan_once():
+    run_node(HARNESS + r"""
+mount();state.chooseBase(2);state.bases.value[3]=0;
+const full=stagePlan();
+state.setAll(true);
+state.setAll(false);
+state.setAll(false);
+assert.strictEqual(state.baseTrim.value,'');
+assert.strictEqual(state.selection.value.indices.length,0);
+assert.deepStrictEqual(changes,[[]]);
+state.setAll(true);
+assert.strictEqual(state.baseTrim.value,2);
+assert.strictEqual(state.selection.value.indices.length,4);
+assert.deepStrictEqual(changes,[[],full]);
+setUsed(1,false);
+assert.deepStrictEqual(plain(state.options(3)),[2,0]);
+state.setAll(true);
+assert.deepStrictEqual(stagePlan(),full);
+assertValidPlan();
+""")
+
+
+def test_explicit_basic_configuration_survives_bulk_selection_and_repair_of_other_rows():
+    run_node(HARNESS + r"""
+mount();state.chooseBase(2);state.bases.value[3]='';
+const full=stagePlan();
+state.setAll(false);state.setAll(true);
+assert.deepStrictEqual(changes,[[],full]);
+assert.strictEqual(state.bases.value[3],'');
+setUsed(0,false);
+assert.strictEqual(state.bases.value[1],2,'removed parent is replaced');
+state.setAll(true);
+assert.strictEqual(state.bases.value[0],2,'reselected row gets an earlier parent');
+state.chooseBase(1);
+assert.strictEqual(state.bases.value[2],0,'old primary gets an earlier parent');
+assert.strictEqual(state.bases.value[3],'','manual basic configuration is retained');
+assertValidPlan();
+""")
+
+
+def test_bulk_selection_handles_no_trims_and_restores_individually_cleared_trims():
+    run_node(HARNESS + r"""
+mount([]);state.setAll(true);state.setAll(false);
+assert.deepStrictEqual(changes,[]);
+mount([11,10,12]);
+for(const i of [0,1,2])setUsed(i,false);
+state.setAll(true);
+assert.deepStrictEqual(changes,[[{target:1,base:null},{target:0,base:1},{target:2,base:0}]]);
+assertValidPlan();
 """)

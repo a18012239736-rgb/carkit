@@ -35,6 +35,33 @@ def test_failed_save_preserves_existing_file_and_cleans_temporary_file(tmp_path,
     assert list(tmp_path.iterdir()) == [path]
 
 
+@pytest.mark.parametrize('kind', ['ladder', 'valuation'])
+def test_interrupted_excel_export_preserves_the_previous_file(tmp_path, monkeypatch, kind):
+    from openpyxl import Workbook
+    from engine.excel_export import export_report
+    from engine.rules import Rules
+    from engine.valuer import make_template_xlsx
+
+    path = tmp_path / '已有报告.xlsx'
+    path.write_bytes(b'previous')
+
+    def interrupt(workbook, target):
+        if hasattr(target, 'write'):
+            target.write(b'partial')
+        else:
+            Path(target).write_bytes(b'partial')
+        raise OSError('模拟导出中断')
+
+    monkeypatch.setattr(Workbook, 'save', interrupt)
+    with pytest.raises(OSError, match='导出中断'):
+        if kind == 'ladder':
+            export_report(path, kind, {'columns': []})
+        else:
+            make_template_xlsx(path, Rules())
+    assert path.read_bytes() == b'previous'
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def _raw(year):
     return RawTable(model='测试车型', series_id='7538',
                     trims=[Trim(idx=0, short='基础版', full=f'测试车型 {year}款 基础版', price_guide=10)],

@@ -1,6 +1,11 @@
+import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import pytest
 from lxml import html
+
+import app
 
 
 INDEX = Path(__file__).resolve().parents[1] / 'ui' / 'index.html'
@@ -19,6 +24,22 @@ def by_id(root, identifier):
 def test_workspace_styles_load_after_existing_component_styles():
     styles = document().xpath('//head/link[@rel="stylesheet"]/@href')
     assert styles[-1].split('?', 1)[0] == 'workspace.css'
+
+
+@pytest.mark.parametrize('platform', ['win32', 'darwin'])
+def test_desktop_entry_loads_bundled_ui_with_special_characters(tmp_path, monkeypatch, platform):
+    root = tmp_path / '工作台 #1'
+    webview = MagicMock()
+    monkeypatch.setitem(sys.modules, 'webview', webview)
+    monkeypatch.setattr(app, 'BASE', str(root))
+    monkeypatch.setattr(app, 'default_workdir', lambda: str(tmp_path))
+    monkeypatch.setattr('api.bridge.Bridge', MagicMock())
+    monkeypatch.setattr(sys, 'platform', platform)
+    app.main()
+    entry = root / 'ui' / 'index.html'
+    assert webview.create_window.call_args.args[1] == (
+        entry.as_uri() if platform == 'win32' else str(entry)
+    )
 
 
 def test_history_is_available_in_the_search_card_but_initially_collapsed():

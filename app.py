@@ -7,6 +7,7 @@
 from __future__ import annotations
 import os
 import sys
+from pathlib import Path
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -26,12 +27,13 @@ def main():
 
     workdir = default_workdir()
     bridge = Bridge(workdir)
-    ui = os.path.join(BASE, "ui", "index.html")
+    ui = Path(BASE, "ui", "index.html")
 
     try:
         window = webview.create_window(
             "carkit — 汽车产品分析工作台",
-            ui,
+            # WebView2 直接读取随应用分发的样式和脚本，避免依赖本机 HTTP 服务。
+            ui.as_uri() if sys.platform == "win32" else str(ui),
             js_api=bridge,
             # 使用系统缩放；恢复窗口也能容纳在 2K 笔记本 200% 缩放后的工作区。
             width=1180,
@@ -49,7 +51,6 @@ def main():
 
             window.events.before_show += fit_workarea
         window.events.closed += bridge.shutdown
-        # Windows 上强制 WebView2（Edge Chromium）；缺失时 pywebview 会报错提示安装
         webview.start(debug=os.environ.get("CARKIT_DEBUG") == "1")
     finally:
         bridge.shutdown()

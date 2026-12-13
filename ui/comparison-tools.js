@@ -20,7 +20,9 @@
     const controls=$('#comparison-save-controls');
     if(controls)controls.hidden=!ST.diff;
     selectors.forEach(selector=>$(selector).disabled=!!ST.plan);
-    ['#diff-toggle-valuation','#btn-save-valuation','#btn-reset-valuation','#btn-make-template','#btn-load-valuation'].forEach(selector=>$(selector).disabled=!!ST.plan);
+    $('#diff-toggle-valuation').disabled=!!ST.plan;
+    ['#btn-save-valuation','#btn-reset-valuation','#btn-make-template','#btn-load-valuation'].forEach(selector=>
+      $(selector).disabled=!!ST.plan || !!ST.valuationBusy);
     $('#delete-self-file').disabled=!!ST.plan || !$('#diff-snapshot').value;
     $('#comparison-plan-banner').hidden=!ST.plan;
     if (!ST.diff) {

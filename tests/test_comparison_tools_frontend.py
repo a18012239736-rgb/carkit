@@ -228,7 +228,7 @@ for(const phase of ['list_files','vehicle_history']) {
   ST.plan=null;const waiting=defer(),started=defer(),plan=archived(phase);
   context.api=async(method,...args)=>{
     if(method===phase){started.resolve();return waiting.promise;}
-    if(method==='list_files')return [];
+    if(!ST.plan && (method==='list_files' || method==='vehicle_history'))return [];
     if(method==='open_comparison_plan')return plan;
     throw new Error('Late ordinary refresh must stop: '+method);
   };
