@@ -4,6 +4,7 @@ UI 层只跟这个类打交道；所有方法返回可 JSON 序列化的 dict。
 异常统一包成 {"error": "..."}，绝不让 UI 拿到裸异常。
 """
 from __future__ import annotations
+import base64
 import datetime
 import json
 import os
@@ -25,11 +26,18 @@ from engine.models import Snapshot, Ladder, RawTable, ValuationTable, ValuationI
 from engine.snapshot import resolve
 from engine import acquire, stage_one, __version__
 from engine.autohome_categories import clean_group, display_groups
-from engine.storage import atomic_write_text, unique_filename
+from engine.storage import atomic_write_bytes, atomic_write_text, unique_filename
+
+
+_MAX_STAGE_PNG_BYTES = 24 * 1024 * 1024
 
 
 def _today():
     return datetime.date.today().isoformat()
+
+
+def _export_model_name(model):
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', str(model or '')).strip(' ._') or '车型'
 
 
 class Bridge:
@@ -706,8 +714,7 @@ class Bridge:
                 # stage_preview carries the parsed vehicle model; keep it in the
                 # suggested filename so exported files remain identifiable.
                 model = data.get('model') or getattr(self.stage_raw, 'model', None) or '车型'
-                safe_model = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', str(model)).strip(' ._') or '车型'
-                name = f'配置阶梯-{safe_model}.xlsx'
+                name = f'配置阶梯-{_export_model_name(model)}.xlsx'
             else:
                 name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', f"竞争力对比-{data.get('self_model') or '本品'}vs{data.get('comp_model') or '竞品'}") + '.xlsx'
             path = self.save_file_dialog(name, ['Excel (*.xlsx)'])
@@ -718,6 +725,36 @@ class Bridge:
             if not path.lower().endswith('.xlsx'):
                 path += '.xlsx'
             export_report(path, kind, data)
+            return {'ok': True, 'path': path}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
+
+    def stage_export_image(self, model, png_data_url):
+        """Save the complete ladder drawn by the WebView, including offscreen cards."""
+        try:
+            prefix = 'data:image/png;base64,'
+            if not isinstance(png_data_url, str) or not png_data_url.startswith(prefix):
+                raise ValueError('未生成 PNG 图片，请重新导出。')
+            if len(png_data_url) - len(prefix) > (_MAX_STAGE_PNG_BYTES + 2) // 3 * 4:
+                raise ValueError('图片过大，请减少输出版型后重试。')
+            try:
+                png = base64.b64decode(png_data_url[len(prefix):], validate=True)
+            except ValueError:
+                raise ValueError('PNG 图片编码无效，请重新导出。') from None
+            if (not png.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
+                    or not png.endswith(b'\x00\x00\x00\x00IEND\xaeB\x60\x82')):
+                raise ValueError('PNG 图片不完整，请重新导出。')
+
+            path = self.save_file_dialog(f'{_export_model_name(model)}-配置阶梯.png', ['PNG (*.png)'])
+            if isinstance(path, dict):
+                return {'ok': False, 'error': path.get('error', '无法选择保存位置')}
+            if not path:
+                return {'ok': True, 'cancelled': True}
+            if not path.lower().endswith('.png'):
+                path += '.png'
+                if Path(path).exists():
+                    raise ValueError('同名 PNG 图片已存在，请在保存时选择要覆盖的图片或更换文件名。')
+            atomic_write_bytes(path, png)
             return {'ok': True, 'path': path}
         except Exception as e:
             return {'ok': False, 'error': str(e)}

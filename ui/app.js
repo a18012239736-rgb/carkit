@@ -32,7 +32,7 @@ function syncActionButtons() {
   const stageReady = !!ST.stage?.trims.length && stagePlan().length > 0;
   const stageTools = $('#stage-result-tools');
   if(stageTools) stageTools.hidden = !ST.stage?.trims.length;
-  for (const id of ['#btn-stage-preview', '#btn-stage-export', '#btn-stage-excel'])
+  for (const id of ['#btn-stage-preview', '#btn-stage-image', '#btn-stage-export', '#btn-stage-excel'])
     ready(id, stageReady, '请先选择车型，并勾选至少一个输出版型');
   const competitor = $('#diff-mode').value === 'competitor';
   const left = !!$(competitor ? '#diff-left-vehicle' : '#diff-snapshot').value;
@@ -680,6 +680,16 @@ previewButton.onclick = async () => {
   if (revision !== stageDisplayRevision) return;
   if (!res.ok) return toast(res.error, 'err');
   document.querySelector('#ladder-visual')?.remove();
+  const panel = buildLadderPanel(res);
+  enableLadderCardMoves(panel, enableLadderCardDetails(panel, plan));
+  $('#stage-result-tools').after(panel);
+  panel.querySelector('.close-ladder').onclick = () => { panel.remove(); window.syncWorkspace?.(); };
+  window.syncWorkspace?.();
+  panel.scrollIntoView({behavior:'smooth', block:'start', inline:'start'});
+  panel.querySelector('.ladder-scroll').scrollLeft = 0;
+};
+
+function buildLadderPanel(res) {
   const panel = document.createElement('section');
   panel.id = 'ladder-visual';
   panel.className = 'card';
@@ -736,13 +746,8 @@ previewButton.onclick = async () => {
       }
     }
   });
-  enableLadderCardMoves(panel, enableLadderCardDetails(panel, plan));
-  $('#stage-result-tools').after(panel);
-  panel.querySelector('.close-ladder').onclick = () => { panel.remove(); window.syncWorkspace?.(); };
-  window.syncWorkspace?.();
-  panel.scrollIntoView({behavior:'smooth', block:'start', inline:'start'});
-  panel.querySelector('.ladder-scroll').scrollLeft = 0;
-};
+  return panel;
+}
 
 function enableLadderCardDetails(panel, plan) {
   const scroll = panel.querySelector('.ladder-scroll');
@@ -852,6 +857,40 @@ $('#stage-trim-editor').addEventListener('change', () => {
   $('#stage-export-status').className='status';
   syncActionButtons();
 });
+
+$('#btn-stage-image').onclick = async () => {
+  const button = $('#btn-stage-image');
+  if (button.disabled || button.dataset.busy) return;
+  const revision = stageDisplayRevision;
+  const status = $('#stage-export-status');
+  setActionBusy(button, true);
+  button.textContent = '正在导出…';
+  try {
+    // 预览中的卡片可能已左右换位。没有预览时，在页面外复用同一套卡片内容。
+    let panel = $('#ladder-visual');
+    if (!panel) {
+      const res = await api('stage_preview', stagePlan());
+      if (revision !== stageDisplayRevision) return;
+      panel = buildLadderPanel(res);
+    }
+    const png = StageImage.render(panel);
+    const result = await api('stage_export_image', ST.stage.model, png);
+    if (result.cancelled) return;
+    if (revision !== stageDisplayRevision) {
+      return toast('图片已导出至 ' + result.path + '，当前设置已变化，请重新导出。');
+    }
+    status.textContent = '图片已导出：' + result.path;
+    status.className = 'status ok';
+    ST.stage.exported = true;
+  } catch (error) {
+    if (revision !== stageDisplayRevision) return;
+    status.textContent = error.message || '图片导出失败，请重试。';
+    status.className = 'status err';
+  } finally {
+    button.textContent = '导出图片';
+    setActionBusy(button, false);
+  }
+};
 
 $("#btn-stage-export").addEventListener("click", async () => {
   const revision = stageDisplayRevision;

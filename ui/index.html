@@ -88,8 +88,14 @@
       </div>
       <div id="stage-display-settings" hidden></div>
       <div id="stage-result-tools" class="card" hidden>
-        <div class="workspace-heading"><div><h2>预览与导出</h2><p class="dim">按当前版型、基准与展示设置生成</p></div><div id="stage-result-actions" class="workspace-actions"><button id="btn-stage-export">导出配置阶梯 Markdown</button></div></div>
-        <div id="stage-export-status" class="status"></div><details id="md-preview" hidden><summary>查看导出文档</summary><pre id="md-preview-text"></pre></details>
+        <div class="workspace-heading">
+          <div><h2>预览与导出</h2><p class="dim">按当前版型、基准与展示设置生成</p></div>
+          <div id="stage-result-actions" class="workspace-actions">
+            <button id="btn-stage-image" class="export-button" type="button" disabled>导出图片</button>
+            <button id="btn-stage-export">导出配置阶梯 Markdown</button>
+          </div>
+        </div>
+        <div id="stage-export-status" class="status" role="status"></div><details id="md-preview" hidden><summary>查看导出文档</summary><pre id="md-preview-text"></pre></details>
       </div>
       <div class="stage-empty" id="stage-empty" hidden>
         <div class="empty-ladder" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -318,8 +324,9 @@
 <script src="config-editor.js?v=search-20261203"></script>
 <script src="valuation-editor.js?v=20261213"></script>
 <script src="ppt-draft-editor.js?v=glass-a-20261203"></script>
-<script src="stage-display-settings.js?v=glass-a-20261203"></script>
-<script src="app.js?v=20261213"></script>
+<script src="stage-display-settings.js?v=20261218"></script>
+<script src="stage-image.js?v=20261218"></script>
+<script src="app.js?v=20261218"></script>
 <script src="comparison-tools.js?v=20261213"></script>
 <script src="diff-subtabs.js?v=liquid-pill"></script>
 <script src="app-updates.js?v=feishu-20261123"></script>

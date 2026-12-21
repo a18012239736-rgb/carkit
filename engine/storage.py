@@ -37,6 +37,10 @@ def atomic_write_text(path, text):
     _atomic_write(path, lambda output: output.write(text))
 
 
+def atomic_write_bytes(path, data):
+    _atomic_write(path, lambda output: output.write(data), binary=True)
+
+
 def atomic_save_workbook(path, workbook):
     if hasattr(path, 'write'):
         # The caller owns the stream, so there is no destination file to replace.

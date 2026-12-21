@@ -45,7 +45,7 @@ def test_action_buttons_follow_selected_trims_models_pairs_and_valid_results():
     run_node(BUTTON_HELPERS + r"""
 context.syncActionButtons();
 assert.strictEqual(node('#stage-result-tools').hidden,true);
-for(const id of ['btn-stage-preview','btn-stage-export','btn-stage-excel','btn-run-diff',
+for(const id of ['btn-stage-preview','btn-stage-image','btn-stage-export','btn-stage-excel','btn-run-diff',
   'btn-export-result','btn-result-excel','diff-edit-self','review-competitor']) {
   assert.strictEqual(node('#'+id).disabled,true,id+' without inputs');
 }
@@ -56,7 +56,7 @@ node('#diff-ladder').value='comp.json';ST.ladder={trims:[{name:'Comp'}]};
 ST.ladderPath='阶梯/comp.json';pair();
 context.syncActionButtons();
 assert.strictEqual(node('#stage-result-tools').hidden,false);
-for(const id of ['btn-stage-preview','btn-stage-export','btn-stage-excel','btn-run-diff',
+for(const id of ['btn-stage-preview','btn-stage-image','btn-stage-export','btn-stage-excel','btn-run-diff',
   'diff-edit-self','review-competitor']) {
   assert.strictEqual(node('#'+id).disabled,false,id+' with valid inputs');
 }
@@ -75,6 +75,7 @@ node('#diff-left-vehicle').value='left.json';pair();context.syncActionButtons();
 assert.strictEqual(node('#btn-run-diff').disabled,false);
 stageSelection.length=0;context.syncActionButtons();
 assert.strictEqual(node('#btn-stage-export').disabled,true);
+assert.strictEqual(node('#btn-stage-image').disabled,true);
 assert.strictEqual(node('#btn-stage-excel').disabled,true);
 """)
 

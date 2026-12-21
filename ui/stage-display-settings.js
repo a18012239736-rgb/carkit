@@ -100,7 +100,7 @@
       </div>
       <p class="dim stage-display-count">{{currentModel ? '当前车型：' + currentModel : '尚未打开车型；可管理之前保存的不展示配置'}} · 已勾选不展示 {{selectedCount(rows)}} 项<span v-if="dirty">（尚未保存）</span></p>
       <details class="display-help"><summary>展示规则说明</summary>
-        <p class="dim stage-display-hint">只影响配置阶梯图、Markdown 和 Excel；不删除原始数据，不改变赋值计算。沿用汽车之家分类；分类按钮仅作用于当前筛选结果。</p>
+        <p class="dim stage-display-hint">展示设置适用于配置阶梯图、图片、Markdown 和 Excel，原始数据和赋值计算不变。沿用汽车之家分类，分类按钮仅作用于当前筛选结果。</p>
         <p class="dim">选配在阶梯图下方单列。选装标记按当前车型的全部版型统计；“含选装”表示该配置行同时有标配和选装内容。</p>
         <p class="dim" v-if="defaults.length">标有“默认不展示”的项目已预先勾选；可取消勾选并保存，以恢复展示。</p>
       </details>

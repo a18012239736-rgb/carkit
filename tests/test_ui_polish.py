@@ -103,10 +103,8 @@ function makeEl(tag = 'div', className = '') {
   return el;
 }
 
-const renderStart = source.indexOf('previewButton.onclick = async () => {');
-const markupStart = source.indexOf('  const list = ', renderStart);
-const postLoopEnd = source.indexOf('  enableLadderCardMoves(', markupStart);
-const block = source.slice(markupStart, postLoopEnd);
+const renderStart = source.indexOf('function buildLadderPanel(');
+const block = source.slice(renderStart, source.indexOf('function enableLadderCardDetails(', renderStart));
 
 const columns = [
   {name: '基础型', base: null, price: 10.0, items: ['LED大灯', '360影像'], options: ['天窗包']},
@@ -124,13 +122,13 @@ const panel = makeEl('section');
 panel._cards = cards;
 
 const ctx = {
-  document: {createElement: tag => makeEl(tag)},
+  document: {createElement: tag => tag === 'section' ? panel : makeEl(tag)},
   esc: context.esc,
   res: {model: '测试车', columns},
   panel,
 };
 vm.createContext(ctx);
-vm.runInContext(block, ctx);
+vm.runInContext(block + '\nbuildLadderPanel(res);', ctx);
 
 assert(!panel.innerHTML.includes('ladder-marker'));
 assert(panel.innerHTML.includes('class="ladder-item-added"'));
